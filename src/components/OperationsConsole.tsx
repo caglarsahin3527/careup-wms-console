@@ -81,13 +81,22 @@ export const OperationsConsole: React.FC<OperationsConsoleProps> = ({
   // Active batch object
   const activeBatch = product.batches.find((b) => b.lotNumber === selectedLot) || product.batches[0];
 
-  // FEFO best batch
-  const fefoBatch = [...product.batches].sort(
-    (a, b) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime()
-  )[0];
-
   // Days left for active batch
   const today = new Date('2026-11-22');
+
+  // FEFO eligible batches
+  const eligibleExitBatches = product.batches.filter((b) => {
+    const days = Math.ceil((new Date(b.expiryDate).getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+    return b.quantity > 0 && !b.isQuarantine && !b.shelfLocation.includes('KARANTINA') && days > 30;
+  });
+
+  const displayedConsoleBatches = activeTab === 'EXIT' ? eligibleExitBatches : product.batches;
+
+  // FEFO best batch
+  const fefoBatch = (activeTab === 'EXIT' && eligibleExitBatches.length > 0 ? eligibleExitBatches : [...product.batches]).sort(
+    (a, b) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime()
+  )[0] || product.batches[0];
+
   const expDate = new Date(activeBatch?.expiryDate || '2027-01-01');
   const diffDays = Math.ceil((expDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 
@@ -311,9 +320,9 @@ export const OperationsConsole: React.FC<OperationsConsoleProps> = ({
               Aktif Parti / Lot Seçimi:
             </label>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {product.batches.map((b) => {
+              {displayedConsoleBatches.map((b) => {
                 const isSelected = b.lotNumber === selectedLot;
-                const isFefoBest = b.lotNumber === fefoBatch.lotNumber;
+                const isFefoBest = b.lotNumber === fefoBatch?.lotNumber;
                 return (
                   <div
                     key={b.batchId}

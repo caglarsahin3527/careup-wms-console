@@ -22,6 +22,7 @@ DROP FUNCTION IF EXISTS public.admin_delete_staff(TEXT) CASCADE;
 DROP FUNCTION IF EXISTS public.set_user_role(TEXT, TEXT) CASCADE;
 DROP FUNCTION IF EXISTS public.get_current_user_role() CASCADE;
 
+DROP TABLE IF EXISTS public.operation_requests CASCADE;
 DROP TABLE IF EXISTS public.transactions CASCADE;
 DROP TABLE IF EXISTS public.batches CASCADE;
 DROP TABLE IF EXISTS public.products CASCADE;
@@ -116,6 +117,39 @@ CREATE TABLE public.transactions (
   is_reversed BOOLEAN NOT NULL DEFAULT false,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- 1.7 Hiyerarşik Operasyon Onay Talepleri Tablosu
+-- Depo Çalışanı tarafından başlatılan STOK_GİRİŞİ, STOK_ÇIKIŞI ve TRANSFER talepleri
+-- Depo Sorumlusu onayına düşer; bekleyen STOK_ÇIKIŞI talebi olan ürün diğer çalışanlara kilitlenir.
+CREATE TABLE public.operation_requests (
+  id TEXT PRIMARY KEY,
+  type TEXT NOT NULL CHECK (type IN ('STOK_GİRİŞİ', 'STOK_ÇIKIŞI', 'TRANSFER')),
+  status TEXT NOT NULL DEFAULT 'BEKLEMEDE' CHECK (status IN ('BEKLEMEDE', 'ONAYLANDI', 'REDDEDİLDİ')),
+  product_id TEXT NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
+  product_sku TEXT NOT NULL,
+  product_name TEXT NOT NULL,
+  product_unit TEXT NOT NULL,
+  lot_number TEXT NOT NULL,
+  amount INT NOT NULL CHECK (amount > 0),
+  source_shelf TEXT NOT NULL,
+  target_shelf TEXT NOT NULL,
+  expiry_date DATE,
+  allocations JSONB,
+  note TEXT NOT NULL DEFAULT '',
+  requested_by_id TEXT NOT NULL,
+  requested_by_name TEXT NOT NULL,
+  requested_by_code TEXT NOT NULL,
+  requested_by_role TEXT NOT NULL CHECK (requested_by_role IN ('Depo Çalışanı', 'Depo Sorumlusu', 'Admin')),
+  reviewed_by_id TEXT,
+  reviewed_by_name TEXT,
+  reviewed_by_role TEXT CHECK (reviewed_by_role IS NULL OR reviewed_by_role IN ('Depo Çalışanı', 'Depo Sorumlusu', 'Admin')),
+  reviewed_at TIMESTAMPTZ,
+  review_note TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_operation_requests_status ON public.operation_requests(status);
+CREATE INDEX idx_operation_requests_product_lock ON public.operation_requests(product_id, type, status);
 
 -- =============================================================================
 -- 2. KULLANICI ROLÜ TESPİTİ VE YETKİLENDİRME (RBAC) FONKSİYONLARI
@@ -423,6 +457,7 @@ ALTER TABLE public.warehouse_users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.batches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.transactions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.operation_requests ENABLE ROW LEVEL SECURITY;
 
 -- 4.1 OKUMA (SELECT) POLİTİKALARI: Tüm yetkili depo personeli tabloları okuyabilir
 CREATE POLICY "Tum_Roller_Okuma_SystemRules" ON public.system_rules FOR SELECT USING (true);
@@ -431,6 +466,7 @@ CREATE POLICY "Tum_Roller_Okuma_Users" ON public.warehouse_users FOR SELECT USIN
 CREATE POLICY "Tum_Roller_Okuma_Products" ON public.products FOR SELECT USING (true);
 CREATE POLICY "Tum_Roller_Okuma_Batches" ON public.batches FOR SELECT USING (true);
 CREATE POLICY "Tum_Roller_Okuma_Transactions" ON public.transactions FOR SELECT USING (true);
+CREATE POLICY "Tum_Roller_Okuma_OperationRequests" ON public.operation_requests FOR SELECT USING (true);
 
 -- 4.2 ADMİN & DEPO SORUMLUSU YETKİ POLİTİKALARI (Ürün Kataloğu, Raf, Personel ve Kural Yönetimi)
 CREATE POLICY "Admin_Tam_Yetki_Products" ON public.products
@@ -478,6 +514,14 @@ CREATE POLICY "Rol_Bazli_Transaction_Ekleme" ON public.transactions
   );
 
 CREATE POLICY "Sorumlu_Ve_Admin_Geri_Alma_Update" ON public.transactions
+  FOR UPDATE USING (public.get_current_user_role() IN ('Depo Sorumlusu', 'Admin'))
+  WITH CHECK (public.get_current_user_role() IN ('Depo Sorumlusu', 'Admin'));
+
+-- 4.5 HİYERARŞİK ONAY TALEPLERİ (OPERATION_REQUESTS) POLİTİKALARI
+CREATE POLICY "Personel_Talep_Olusturma" ON public.operation_requests
+  FOR INSERT WITH CHECK (public.get_current_user_role() IN ('Depo Çalışanı', 'Depo Sorumlusu', 'Admin'));
+
+CREATE POLICY "Sorumlu_Ve_Admin_Talep_Onay_Red" ON public.operation_requests
   FOR UPDATE USING (public.get_current_user_role() IN ('Depo Sorumlusu', 'Admin'))
   WITH CHECK (public.get_current_user_role() IN ('Depo Sorumlusu', 'Admin'));
 

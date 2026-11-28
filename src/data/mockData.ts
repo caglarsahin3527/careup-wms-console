@@ -83,6 +83,43 @@ export function getProductDisposalDays(
 
 export type UserRole = 'Depo Çalışanı' | 'Depo Sorumlusu' | 'Admin';
 
+export type OperationRequestType = 'STOK_GİRİŞİ' | 'STOK_ÇIKIŞI' | 'TRANSFER';
+export type OperationRequestStatus = 'BEKLEMEDE' | 'ONAYLANDI' | 'REDDEDİLDİ';
+
+export interface OperationAllocation {
+  lotNumber: string;
+  amount: number;
+  sourceShelf: string;
+  expiryDate?: string;
+}
+
+export interface OperationRequest {
+  id: string;
+  type: OperationRequestType;
+  status: OperationRequestStatus;
+  productId: string;
+  productSku: string;
+  productName: string;
+  productUnit: string;
+  lotNumber: string;
+  amount: number;
+  sourceShelf: string;
+  targetShelf: string;
+  expiryDate?: string;
+  allocations?: OperationAllocation[];
+  note: string;
+  requestedById: string;
+  requestedByName: string;
+  requestedByCode: string;
+  requestedByRole: UserRole;
+  createdAt: string;
+  reviewedById?: string;
+  reviewedByName?: string;
+  reviewedByRole?: UserRole;
+  reviewedAt?: string;
+  reviewNote?: string;
+}
+
 export interface Transaction {
   id: string;
   timestamp: string;

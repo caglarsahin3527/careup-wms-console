@@ -19,12 +19,16 @@ import {
   Image as ImageIcon,
   Maximize2,
   X,
+  Clock,
+  Send,
 } from 'lucide-react';
 import {
   Product,
   UserRole,
   ShelfLocation,
   SystemRules,
+  WarehouseUser,
+  OperationRequest,
   isProductCriticalStock,
   getTotalStockInCartons,
   getProductDisposalDays,
@@ -47,6 +51,9 @@ interface OperationStepViewProps {
   selectedProduct: Product | null;
   onSelectProduct: (product: Product) => void;
   currentRole: UserRole;
+  currentUser?: WarehouseUser | null;
+  operationRequests?: OperationRequest[];
+  onOpenApprovals?: () => void;
   isOnline: boolean;
   onBackHome: () => void;
   onSwitchMode: (newMode: ActiveOperationMode) => void;
@@ -64,7 +71,7 @@ interface OperationStepViewProps {
       sourceShelf: string;
       expiryDate?: string;
     }>;
-  }) => { success: boolean; error?: string };
+  }) => { success: boolean; error?: string; isPendingApproval?: boolean; requestId?: string };
 }
 
 const MODE_META: Record<
@@ -111,6 +118,9 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
   selectedProduct,
   onSelectProduct,
   currentRole,
+  currentUser,
+  operationRequests = [],
+  onOpenApprovals,
   isOnline,
   onBackHome,
   onSwitchMode,
@@ -156,39 +166,9 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
     }
   }, [selectedProduct?.id, selectedProduct?.zone, mode, shelves]);
 
-  // Auto-select earliest expiring batch (FEFO) when product changes
-  useEffect(() => {
-    setUnmatchedBarcode(null);
-    setValidationError(null);
-    setSuccessBanner(null);
-    if (selectedProduct && selectedProduct.batches.length > 0) {
-      const sorted = [...selectedProduct.batches].sort(
-        (a, b) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime()
-      );
-      setSelectedLot(sorted[0].lotNumber);
-    } else {
-      setSelectedLot('');
-    }
-  }, [selectedProduct, mode]);
-
-  const activeBatch =
-    selectedProduct?.batches.find((b) => b.lotNumber === selectedLot) ||
-    selectedProduct?.batches[0];
-
-  const fefoBatch = selectedProduct
-    ? [...selectedProduct.batches].sort(
-        (a, b) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime()
-      )[0]
-    : null;
-
   const today = new Date('2026-11-22');
   const getDaysUntilExpiry = (expiryDate: string) =>
     Math.ceil((new Date(expiryDate).getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-
-  const expDate = new Date(activeBatch?.expiryDate || '2027-01-01');
-  const diffDays = activeBatch
-    ? Math.ceil((expDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24))
-    : 9999;
 
   const productExpiryThreshold = selectedProduct
     ? getProductDisposalDays(selectedProduct, systemRules.minExpiryDaysForExit)
@@ -206,6 +186,57 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
         )
         .sort((a, b) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime())
     : [];
+
+  // Çıkış modunda sadece satışa/sevkiyata uygun lotlar gösterilir (SKT geçmiş, SKT+30 veya karantina lotları filtrelenir)
+  const displayedBatches = mode === 'STOK_ÇIKIŞI'
+    ? eligibleFefoBatches
+    : selectedProduct?.batches || [];
+
+  const fefoBatch = selectedProduct
+    ? (mode === 'STOK_ÇIKIŞI' && eligibleFefoBatches.length > 0
+        ? eligibleFefoBatches[0]
+        : [...selectedProduct.batches].sort(
+            (a, b) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime()
+          )[0] || null)
+    : null;
+
+  // Auto-select earliest expiring batch (FEFO) when product changes
+  useEffect(() => {
+    setUnmatchedBarcode(null);
+    setValidationError(null);
+    setSuccessBanner(null);
+    if (selectedProduct && selectedProduct.batches.length > 0) {
+      if (mode === 'STOK_ÇIKIŞI') {
+        const eligible = [...selectedProduct.batches]
+          .filter(
+            (b) =>
+              b.quantity > 0 &&
+              !b.isQuarantine &&
+              !b.shelfLocation.includes('KARANTINA') &&
+              getDaysUntilExpiry(b.expiryDate) > productExpiryThreshold
+          )
+          .sort((a, b) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime());
+        setSelectedLot(eligible[0]?.lotNumber || '');
+      } else {
+        const sorted = [...selectedProduct.batches].sort(
+          (a, b) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime()
+        );
+        setSelectedLot(sorted[0].lotNumber);
+      }
+    } else {
+      setSelectedLot('');
+    }
+  }, [selectedProduct?.id, mode, productExpiryThreshold]);
+
+  const activeBatch =
+    (mode === 'STOK_ÇIKIŞI' ? eligibleFefoBatches : selectedProduct?.batches)?.find(
+      (b) => b.lotNumber === selectedLot
+    ) || (mode === 'STOK_ÇIKIŞI' ? eligibleFefoBatches[0] : selectedProduct?.batches[0]);
+
+  const expDate = new Date(activeBatch?.expiryDate || '2027-01-01');
+  const diffDays = activeBatch
+    ? Math.ceil((expDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24))
+    : 9999;
 
   const totalEligibleFefoStock = eligibleFefoBatches.reduce((sum, b) => sum + b.quantity, 0);
 
@@ -237,6 +268,30 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
   }, [mode, selectedProduct, amount, totalEligibleFefoStock, eligibleFefoBatches]);
 
   const fefoAllocationMap = new Map(fefoAllocations.map((a) => [a.lotNumber, a.amount]));
+
+  // Hiyerarşik Onay & Ürün Çıkış Kilidi Kontrolü
+  const pendingExitLock = selectedProduct
+    ? operationRequests.find(
+        (r) =>
+          r.status === 'BEKLEMEDE' &&
+          r.type === 'STOK_ÇIKIŞI' &&
+          r.productId === selectedProduct.id
+      ) || null
+    : null;
+
+  const isLockedForCurrentWorker =
+    currentRole === 'Depo Çalışanı' &&
+    pendingExitLock !== null &&
+    pendingExitLock.requestedById !== currentUser?.id;
+
+  const isOwnPendingExit =
+    currentRole === 'Depo Çalışanı' &&
+    pendingExitLock !== null &&
+    pendingExitLock.requestedById === currentUser?.id;
+
+  const isWorkerApprovalMode =
+    currentRole === 'Depo Çalışanı' &&
+    (mode === 'STOK_GİRİŞİ' || mode === 'STOK_ÇIKIŞI' || mode === 'TRANSFER');
 
   // RBAC Check for SAYIM_DÜZELTME: If Depo Çalışanı opens it, show clean full-view Unauthorized Screen
   if (mode === 'SAYIM_DÜZELTME' && currentRole === 'Depo Çalışanı') {
@@ -282,6 +337,22 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
 
     if (!selectedProduct) return;
     if (isSubmitting) return;
+
+    if (isLockedForCurrentWorker && pendingExitLock) {
+      setValidationError({
+        title: 'Ürün İşleme Kilitli (Bekleyen Çıkış Talebi)',
+        message: `Bu ürün için ${pendingExitLock.requestedByName} (${pendingExitLock.requestedByCode}) tarafından gönderilmiş ve Depo Sorumlusu onayını bekleyen bir ürün çıkışı talebi (#${pendingExitLock.id}) bulunmaktadır. Onay süreci tamamlanmadan başka bir depo çalışanı bu ürün üzerinde işlem yapamaz.`,
+      });
+      return;
+    }
+
+    if (isOwnPendingExit && pendingExitLock && mode === 'STOK_ÇIKIŞI') {
+      setValidationError({
+        title: 'Bekleyen Çıkış Talebiniz Bulunuyor',
+        message: `Bu ürün için zaten onay bekleyen bir ürün çıkışı talebiniz (#${pendingExitLock.id}, ${pendingExitLock.amount} Koli) bulunmaktadır. Depo Sorumlusu onay veya ret vermeden yeni bir çıkış talebi gönderemezsiniz.`,
+      });
+      return;
+    }
 
     if (mode === 'STOK_GİRİŞİ') {
       if (!entryLotNumber.trim()) {
@@ -401,10 +472,21 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
       });
 
       if (res.success) {
-        setSuccessBanner(
-          `${selectedProduct.name} için toplam ${amount} Koli FEFO çıkışı tamamlandı (${lotSummary}).`
-        );
+        if (res.isPendingApproval) {
+          setSuccessBanner(
+            `${selectedProduct.name} için toplam ${amount} Koli ürün çıkışı onay isteği (${res.requestId}) Depo Sorumlusuna gönderildi. Onay alınana kadar bu ürün diğer depo çalışanlarının işlemlerine kilitlenmiştir.`
+          );
+        } else {
+          setSuccessBanner(
+            `${selectedProduct.name} için toplam ${amount} Koli FEFO çıkışı tamamlandı (${lotSummary}).`
+          );
+        }
         setNote('');
+      } else if (res.error) {
+        setValidationError({
+          title: 'İşlem Gerçekleştirilemedi',
+          message: res.error,
+        });
       }
 
       setTimeout(() => {
@@ -431,14 +513,25 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
     });
 
     if (res.success) {
-      setSuccessBanner(
-        `${selectedProduct.name} (${executedLotNumber}) için ${amount} Koli işlem başarıyla kaydedildi.`
-      );
+      if (res.isPendingApproval) {
+        setSuccessBanner(
+          `${selectedProduct.name} (${executedLotNumber}) için ${amount} Koli ${meta.title} onay isteği (${res.requestId}) Depo Sorumlusuna gönderildi. Onay verildiğinde işlem gerçekleşecektir.`
+        );
+      } else {
+        setSuccessBanner(
+          `${selectedProduct.name} (${executedLotNumber}) için ${amount} Koli işlem başarıyla kaydedildi.`
+        );
+      }
       setNote('');
       if (mode === 'STOK_GİRİŞİ') {
         setEntryLotNumber('');
         setEntryExpiryDate('');
       }
+    } else if (res.error) {
+      setValidationError({
+        title: 'İşlem Gerçekleştirilemedi',
+        message: res.error,
+      });
     }
 
     setTimeout(() => {
@@ -547,17 +640,25 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
                     </span>
                   </div>
 
-                  <span
-                    className={`px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-bold border ${
-                      isCritical
-                        ? 'bg-amber-50 text-amber-800 border-amber-300'
-                        : 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                    }`}
-                  >
-                    {isCritical
-                      ? `Kritik (${totalStock} Koli / Eşik: ${selectedProduct.minCriticalStock} Koli)`
-                      : `Stok: ${totalStock} Koli`}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {pendingExitLock && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-bold bg-rose-50 text-rose-800 border border-rose-300">
+                        <Lock className="w-3 h-3" />
+                        Çıkış Onayı Bekliyor
+                      </span>
+                    )}
+                    <span
+                      className={`px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-bold border ${
+                        isCritical
+                          ? 'bg-amber-50 text-amber-800 border-amber-300'
+                          : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      }`}
+                    >
+                      {isCritical
+                        ? `Kritik (${totalStock} Koli / Eşik: ${selectedProduct.minCriticalStock} Koli)`
+                        : `Stok: ${totalStock} Koli`}
+                    </span>
+                  </div>
                 </div>
 
                 {/* Product Photo & Details Banner */}
@@ -628,126 +729,151 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
-                    {selectedProduct.batches.map((b) => {
-                      const isExitMode = mode === 'STOK_ÇIKIŞI';
-                      const allocatedAmount = isExitMode ? fefoAllocationMap.get(b.lotNumber) || 0 : 0;
-                      const isSelected = isExitMode ? allocatedAmount > 0 : b.lotNumber === selectedLot;
-                      const isFefo = fefoBatch?.lotNumber === b.lotNumber;
-                      const batchDays = getDaysUntilExpiry(b.expiryDate);
-                      const isExpiring = batchDays <= productExpiryThreshold;
-                      const isQuarantined = b.isQuarantine || b.shelfLocation.includes('KARANTINA');
+                  {displayedBatches.length === 0 ? (
+                    <div className="p-3.5 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-800 text-xs flex items-center gap-2.5">
+                      <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+                      <div>
+                        <p className="font-semibold text-rose-900">Çıkışa Uygun Stok Partisi Bulunamadı</p>
+                        <p className="text-[11px] text-rose-700">Mevcut partiler SKT kısıtı (&lt; {productExpiryThreshold} gün) veya karantina nedeniyle sevkiyata kapalıdır.</p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
+                      {displayedBatches.map((b) => {
+                        const isExitMode = mode === 'STOK_ÇIKIŞI';
+                        const allocatedAmount = isExitMode ? fefoAllocationMap.get(b.lotNumber) || 0 : 0;
+                        const isSelected = isExitMode ? allocatedAmount > 0 : b.lotNumber === selectedLot;
+                        const isFefo = fefoBatch?.lotNumber === b.lotNumber;
+                        const batchDays = getDaysUntilExpiry(b.expiryDate);
+                        const isExpiring = batchDays <= productExpiryThreshold;
+                        const isQuarantined = b.isQuarantine || b.shelfLocation.includes('KARANTINA');
 
-                      return (
-                        <div
-                          key={b.batchId}
-                          onClick={() => {
-                            if (isExitMode) return;
-                            setSelectedLot(b.lotNumber);
-                            setValidationError(null);
-                          }}
-                          className={`p-3 sm:p-3.5 rounded-xl border-2 transition-all flex items-center justify-between gap-2 ${
-                            isExitMode ? 'cursor-default' : 'cursor-pointer active:scale-[0.99]'
-                          } ${
-                            isSelected
-                              ? isExitMode
-                                ? 'bg-emerald-50/60 border-emerald-600 shadow-xs'
-                                : 'bg-teal-50/50 border-teal-700 shadow-xs'
-                              : isExitMode
-                              ? 'bg-slate-50/80 border-slate-200'
-                              : 'bg-slate-50/80 border-slate-200 hover:border-slate-300'
-                          }`}
-                        >
-                          <div className="space-y-1 min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-mono text-xs sm:text-sm font-bold text-slate-900">
-                                {b.lotNumber}
+                        return (
+                          <div
+                            key={b.batchId}
+                            onClick={() => {
+                              if (isExitMode) return;
+                              setSelectedLot(b.lotNumber);
+                              setValidationError(null);
+                            }}
+                            className={`p-3 sm:p-3.5 rounded-xl border-2 transition-all flex items-center justify-between gap-2 ${
+                              isExitMode ? 'cursor-default' : 'cursor-pointer active:scale-[0.99]'
+                            } ${
+                              isSelected
+                                ? isExitMode
+                                  ? 'bg-emerald-50/60 border-emerald-600 shadow-xs'
+                                  : 'bg-teal-50/50 border-teal-700 shadow-xs'
+                                : isExitMode
+                                ? 'bg-slate-50/80 border-slate-200'
+                                : 'bg-slate-50/80 border-slate-200 hover:border-slate-300'
+                            }`}
+                          >
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono text-xs sm:text-sm font-bold text-slate-900">
+                                  {b.lotNumber}
+                                </span>
+                                {isFefo && !isExpiring && !isQuarantined && (
+                                  <span className="text-[10px] sm:text-[11px] font-bold bg-teal-700 text-white px-1.5 py-0.5 rounded">
+                                    FEFO
+                                  </span>
+                                )}
+                                {isExitMode && allocatedAmount > 0 && (
+                                  <span className="text-[10px] sm:text-[11px] font-bold bg-emerald-700 text-white px-1.5 py-0.5 rounded font-mono">
+                                    -{allocatedAmount} {selectedProduct.unit}
+                                  </span>
+                                )}
+                                {isExpiring && (
+                                  <span className="text-[10px] sm:text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300 px-1.5 py-0.5 rounded">
+                                    SKT {batchDays}g
+                                  </span>
+                                )}
+                                {isQuarantined && (
+                                  <span className="text-[10px] sm:text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded">
+                                    Karantina
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] sm:text-xs text-slate-600 flex items-center gap-1.5 font-mono">
+                                <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                <span>SKT: {b.expiryDate}</span>
+                              </div>
+                              <div className="text-[11px] sm:text-xs text-slate-600 flex items-center gap-1.5 font-mono">
+                                <MapPin className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                                <span className="truncate">{b.shelfLocation}</span>
+                              </div>
+                            </div>
+
+                            <div className="text-right shrink-0">
+                              <span className="text-base sm:text-lg font-bold font-mono text-teal-800 block">
+                                {b.quantity}
                               </span>
-                              {isFefo && !isExpiring && !isQuarantined && (
-                                <span className="text-[10px] sm:text-[11px] font-bold bg-teal-700 text-white px-1.5 py-0.5 rounded">
-                                  FEFO
-                                </span>
-                              )}
-                              {isExitMode && allocatedAmount > 0 && (
-                                <span className="text-[10px] sm:text-[11px] font-bold bg-emerald-700 text-white px-1.5 py-0.5 rounded font-mono">
-                                  -{allocatedAmount} Koli
-                                </span>
-                              )}
-                              {isExpiring && (
-                                <span className="text-[10px] sm:text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300 px-1.5 py-0.5 rounded">
-                                  SKT {batchDays}g
-                                </span>
-                              )}
-                              {isQuarantined && (
-                                <span className="text-[10px] sm:text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded">
-                                  Karantina
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[11px] sm:text-xs text-slate-600 flex items-center gap-1.5 font-mono">
-                              <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                              <span>SKT: {b.expiryDate}</span>
-                            </div>
-                            <div className="text-[11px] sm:text-xs text-slate-600 flex items-center gap-1.5 font-mono">
-                              <MapPin className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-                              <span className="truncate">{b.shelfLocation}</span>
+                              <span className="text-[11px] text-slate-500">{selectedProduct.unit}</span>
                             </div>
                           </div>
-
-                          <div className="text-right shrink-0">
-                            <span className="text-base sm:text-lg font-bold font-mono text-teal-800 block">
-                              {b.quantity}
-                            </span>
-                            <span className="text-[11px] text-slate-500">{selectedProduct.unit}</span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 {/* Quick Transition Buttons in SORGULAMA Mode */}
                 {mode === 'SORGULAMA' && (
-                  <div className="pt-3.5 border-t border-slate-100 space-y-2">
-                    <span className="text-xs font-semibold text-slate-500 block">
-                      Bu ürünle hızlı işlem başlat:
-                    </span>
-                    <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar sm:flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => onSwitchMode('STOK_GİRİŞİ')}
-                        className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-xs font-semibold cursor-pointer shrink-0"
-                      >
-                        <ArrowDownLeft className="w-3.5 h-3.5" />
-                        <span>Stok Girişi</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onSwitchMode('STOK_ÇIKIŞI')}
-                        className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold cursor-pointer shrink-0"
-                      >
-                        <ArrowUpRight className="w-3.5 h-3.5" />
-                        <span>FEFO Çıkış</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onSwitchMode('TRANSFER')}
-                        className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-semibold cursor-pointer shrink-0"
-                      >
-                        <ArrowLeftRight className="w-3.5 h-3.5" />
-                        <span>Raf Transferi</span>
-                      </button>
-                      {(currentRole === 'Depo Sorumlusu' || currentRole === 'Admin') && (
-                        <button
-                          type="button"
-                          onClick={() => onSwitchMode('SAYIM_DÜZELTME')}
-                          className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-semibold cursor-pointer shrink-0"
-                        >
-                          <ClipboardCheck className="w-3.5 h-3.5" />
-                          <span>Sayım Düzeltme</span>
-                        </button>
-                      )}
-                    </div>
+                  <div className="pt-3.5 border-t border-slate-100 space-y-2.5">
+                    {isLockedForCurrentWorker && pendingExitLock ? (
+                      <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 flex items-start gap-2.5">
+                        <Lock className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        <div className="text-xs leading-relaxed">
+                          <strong className="block text-rose-900 mb-0.5">
+                            Ürün İşleme Kilitli ({pendingExitLock.id})
+                          </strong>
+                          {pendingExitLock.requestedByName} ({pendingExitLock.requestedByCode}) bu ürün için{' '}
+                          <strong>{pendingExitLock.amount} Koli</strong> çıkış onayı istedi. Depo Sorumlusu onay veya ret vermeden başka bir depo çalışanı bu ürün üzerinde işlem yapamaz.
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <span className="text-xs font-semibold text-slate-500 block">
+                          Bu ürünle hızlı işlem başlat:
+                        </span>
+                        <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar sm:flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => onSwitchMode('STOK_GİRİŞİ')}
+                            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-xs font-semibold cursor-pointer shrink-0"
+                          >
+                            <ArrowDownLeft className="w-3.5 h-3.5" />
+                            <span>Stok Girişi</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onSwitchMode('STOK_ÇIKIŞI')}
+                            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold cursor-pointer shrink-0"
+                          >
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                            <span>FEFO Çıkış</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onSwitchMode('TRANSFER')}
+                            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-semibold cursor-pointer shrink-0"
+                          >
+                            <ArrowLeftRight className="w-3.5 h-3.5" />
+                            <span>Raf Transferi</span>
+                          </button>
+                          {(currentRole === 'Depo Sorumlusu' || currentRole === 'Admin') && (
+                            <button
+                              type="button"
+                              onClick={() => onSwitchMode('SAYIM_DÜZELTME')}
+                              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-semibold cursor-pointer shrink-0"
+                            >
+                              <ClipboardCheck className="w-3.5 h-3.5" />
+                              <span>Sayım Düzeltme</span>
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -755,10 +881,35 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
               {/* Operational Form (When mode is NOT SORGULAMA) */}
               {mode !== 'SORGULAMA' && (
                 <div className="w-full bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 shadow-2xs">
+                  {isLockedForCurrentWorker && pendingExitLock ? (
+                    <div className="py-6 px-4 text-center space-y-4">
+                      <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600">
+                        <Lock className="w-7 h-7" />
+                      </div>
+                      <div className="space-y-1.5 max-w-lg mx-auto">
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                          Aktif Çıkış Kilidi • {pendingExitLock.id}
+                        </span>
+                        <h3 className="text-base sm:text-lg font-bold text-slate-900">
+                          Bu Ürün Şu Anda İşleme Kilitlidir
+                        </h3>
+                        <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                          <strong className="text-slate-900">
+                            {pendingExitLock.requestedByName} ({pendingExitLock.requestedByCode})
+                          </strong>{' '}
+                          tarafından bu ürün için{' '}
+                          <strong className="text-rose-700 font-mono">
+                            {pendingExitLock.amount} Koli
+                          </strong>{' '}
+                          ürün çıkışı talebi gönderilmiştir. Depo Sorumlusu bu talebi onaylayana veya reddedene kadar başka bir depo çalışanı bu ürün üzerinde giriş, çıkış veya transfer işlemi yapamaz.
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
                   <form onSubmit={handleSubmit} className="space-y-4">
                     <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                       <h3 className="text-base font-bold text-slate-900">
-                        {meta.title} Kayıt Formu
+                        {meta.title} {isWorkerApprovalMode ? 'Onay Talebi Formu' : 'Kayıt Formu'}
                       </h3>
                       <span className="text-xs font-mono font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
                         {mode === 'STOK_ÇIKIŞI'
@@ -766,6 +917,53 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
                           : `Parti: ${mode === 'STOK_GİRİŞİ' ? entryLotNumber : activeBatch?.lotNumber}`}
                       </span>
                     </div>
+
+                    {/* Own Pending Exit Info */}
+                    {isOwnPendingExit && pendingExitLock && (
+                      <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2.5">
+                        <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                        <div>
+                          <strong className="block text-amber-900">
+                            Onay Bekleyen Çıkış Talebiniz Var ({pendingExitLock.id})
+                          </strong>
+                          Bu ürün için gönderdiğiniz <strong>{pendingExitLock.amount} Koli</strong> çıkış talebi Depo Sorumlusu onayını bekliyor. Onay alınana kadar diğer depo çalışanları bu ürün üzerinde işlem yapamaz.
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Supervisor Info when product has a pending exit request */}
+                    {(currentRole === 'Depo Sorumlusu' || currentRole === 'Admin') && pendingExitLock && (
+                      <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div className="flex items-start gap-2">
+                          <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                          <span>
+                            <strong>{pendingExitLock.requestedByName}</strong> bu ürün için{' '}
+                            <strong>{pendingExitLock.amount} Koli</strong> çıkış onayı bekliyor ({pendingExitLock.id}). Yetkiniz gereği doğrudan işlem yapabilir veya onay ekranından talebi sonuçlandırabilirsiniz.
+                          </span>
+                        </div>
+                        {onOpenApprovals && (
+                          <button
+                            type="button"
+                            onClick={onOpenApprovals}
+                            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 cursor-pointer"
+                          >
+                            Onay Taleplerine Git
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Worker Hierarchical Approval Notice */}
+                    {isWorkerApprovalMode && (
+                      <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 text-xs text-blue-900 flex items-start gap-2">
+                        <ShieldCheck className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+                        <span>
+                          <strong>Hiyerarşik Onay Akışı:</strong> Depo Çalışanı rolünde gönderdiğiniz bu işlem doğrudan stok bakiyesini değiştirmez; <strong>Depo Sorumlusu</strong> onayına iletilir.
+                          {mode === 'STOK_ÇIKIŞI' &&
+                            ' Çıkış talebi gönderildiğinde onay alınana kadar bu ürün diğer çalışanların işlemlerine kilitlenir.'}
+                        </span>
+                      </div>
+                    )}
 
                     {/* Natural Operational Validation / Error Banner */}
                     {validationError && (
@@ -1015,13 +1213,27 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
                     <div className="pt-2">
                       <button
                         type="submit"
-                        disabled={isSubmitting}
+                        disabled={isSubmitting || (isOwnPendingExit && mode === 'STOK_ÇIKIŞI')}
                         className={`w-full py-3.5 rounded-xl text-sm sm:text-base font-bold ${meta.btnClass} transition-all shadow-md cursor-pointer disabled:opacity-50 active:scale-[0.99] flex items-center justify-center gap-2`}
                       >
-                        {isSubmitting ? 'İşlem Kaydediliyor...' : `${meta.title} Kaydını Tamamla`}
+                        {isWorkerApprovalMode ? (
+                          <>
+                            <Send className="w-4 h-4" />
+                            <span>
+                              {isSubmitting
+                                ? 'Onay İsteği Gönderiliyor...'
+                                : 'Depo Sorumlusuna Onay İsteği Gönder'}
+                            </span>
+                          </>
+                        ) : isSubmitting ? (
+                          'İşlem Kaydediliyor...'
+                        ) : (
+                          `${meta.title} Kaydını Tamamla`
+                        )}
                       </button>
                     </div>
                   </form>
+                  )}
                 </div>
               )}
             </>
