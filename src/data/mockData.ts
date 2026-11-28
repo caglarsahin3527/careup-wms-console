@@ -15,13 +15,68 @@ export interface Product {
   subtitle: string;
   form: 'Tablet' | 'Softjel' | 'Pastil' | 'Sıvı/Damla';
   unit: 'Kutu' | 'Şişe';
-  unitsPerCarton: number;
+  servingsPerUnit: number; // Kutu/Şişe içi tablet, softjel, pastil veya ölçek/servis sayısı
+  unitsPerCarton: number; // 1 Kolideki kutu/şişe adedi
   category: 'Vitamin & Mineral' | 'Omega & Yağ Asitleri' | 'Pastil & Bitkisel' | 'Bağışıklık';
-  minCriticalStock: number;
+  minCriticalStock: number; // Kritik stok eşiği (KOLİ cinsinden)
   zone: 'A1' | 'B2' | 'C1' | 'KARANTINA';
   storageCondition: string;
   imageUrl?: string;
   batches: Batch[];
+}
+
+/**
+ * Ürünün formuna göre kutu/şişe içi servis birimini döndürür.
+ */
+export function getServingLabel(form: Product['form']): string {
+  switch (form) {
+    case 'Tablet':
+      return 'Tablet';
+    case 'Softjel':
+      return 'Softjel';
+    case 'Pastil':
+      return 'Pastil';
+    case 'Sıvı/Damla':
+      return 'Ölçek/Servis';
+    default:
+      return 'Servis';
+  }
+}
+
+/**
+ * Kritik stok eşiği (KOLİ) değerini temel birim (Kutu/Şişe) cinsine çevirir.
+ */
+export function getCriticalStockInUnits(product: Pick<Product, 'minCriticalStock' | 'unitsPerCarton'>): number {
+  return product.minCriticalStock * Math.max(1, product.unitsPerCarton || 1);
+}
+
+/**
+ * Ürünün toplam stoğunu KOLİ cinsinden döndürür.
+ */
+export function getTotalStockInCartons(product: Pick<Product, 'batches' | 'unitsPerCarton'>): number {
+  const totalUnits = product.batches.reduce((sum, b) => sum + b.quantity, 0);
+  return totalUnits / Math.max(1, product.unitsPerCarton || 1);
+}
+
+/**
+ * Ürünün koli bazlı kritik stok eşiğinin altında veya eşit olup olmadığını kontrol eder.
+ */
+export function isProductCriticalStock(product: Pick<Product, 'batches' | 'minCriticalStock' | 'unitsPerCarton'>): boolean {
+  const totalUnits = product.batches.reduce((sum, b) => sum + b.quantity, 0);
+  return totalUnits <= getCriticalStockInUnits(product);
+}
+
+/**
+ * Ürünün kutu içi servis/tablet sayısına göre SKT imha/karantina gün eşiğini hesaplar.
+ * Örn: 30 tablet -> 30 * 2 = 60 gün kala imhaya/karantinaya yönlendirilir.
+ * Global alt sınır (minGlobalExpiryDays) değerinin altına düşmez.
+ */
+export function getProductDisposalDays(
+  product: Pick<Product, 'servingsPerUnit'>,
+  minGlobalExpiryDays: number = 30
+): number {
+  const servings = Math.max(1, product.servingsPerUnit || 30);
+  return Math.max(minGlobalExpiryDays, servings * 2);
 }
 
 export type UserRole = 'Depo Çalışanı' | 'Depo Sorumlusu' | 'Admin';

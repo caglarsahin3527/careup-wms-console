@@ -19,6 +19,9 @@ import {
   Mail,
   Image as ImageIcon,
   Upload,
+  Pencil,
+  X,
+  Loader2,
 } from 'lucide-react';
 import {
   Product,
@@ -27,6 +30,10 @@ import {
   WarehouseUser,
   SystemRules,
   UserRole,
+  getServingLabel,
+  getCriticalStockInUnits,
+  getTotalStockInCartons,
+  getProductDisposalDays,
 } from '../data/mockData';
 import { uploadProductImage } from '../lib/supabase';
 
@@ -37,6 +44,7 @@ interface AdminPanelProps {
   users: WarehouseUser[];
   systemRules: SystemRules;
   onAddProduct: (newProduct: Product) => void;
+  onUpdateProduct: (updatedProduct: Product) => Promise<{ success: boolean; error?: string }> | void;
   onUpdateProductThreshold: (productId: string, newThreshold: number) => void;
   onDeleteProduct: (productId: string) => void;
   onAddShelf: (newShelf: ShelfLocation) => void;
@@ -59,6 +67,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   users,
   systemRules,
   onAddProduct,
+  onUpdateProduct,
   onUpdateProductThreshold,
   onDeleteProduct,
   onAddShelf,
@@ -83,8 +92,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [newSubtitle, setNewSubtitle] = useState('');
   const [newForm, setNewForm] = useState<Product['form']>('Tablet');
   const [newUnit, setNewUnit] = useState<Product['unit']>('Kutu');
+  const [newServingsPerUnit, setNewServingsPerUnit] = useState<number>(30);
+  const [newUnitsPerCarton, setNewUnitsPerCarton] = useState<number>(24);
   const [newCategory, setNewCategory] = useState<Product['category']>('Vitamin & Mineral');
-  const [newMinStock, setNewMinStock] = useState<number>(30);
+  const [newMinStock, setNewMinStock] = useState<number>(5);
   const [newZone, setNewZone] = useState<Product['zone']>('A1');
   const [newStorage, setNewStorage] = useState('Oda Sıcaklığı (<25°C)');
   const [initialLot, setInitialLot] = useState('');
@@ -93,6 +104,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [initialShelf, setInitialShelf] = useState('');
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
+
+  // Edit Product Modal State
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [editSku, setEditSku] = useState('');
+  const [editBarcode, setEditBarcode] = useState('');
+  const [editName, setEditName] = useState('');
+  const [editSubtitle, setEditSubtitle] = useState('');
+  const [editForm, setEditForm] = useState<Product['form']>('Tablet');
+  const [editUnit, setEditUnit] = useState<Product['unit']>('Kutu');
+  const [editServingsPerUnit, setEditServingsPerUnit] = useState<number>(30);
+  const [editUnitsPerCarton, setEditUnitsPerCarton] = useState<number>(24);
+  const [editCategory, setEditCategory] = useState<Product['category']>('Vitamin & Mineral');
+  const [editMinStock, setEditMinStock] = useState<number>(5);
+  const [editZone, setEditZone] = useState<Product['zone']>('A1');
+  const [editStorage, setEditStorage] = useState('Oda Sıcaklığı (<25°C)');
+  const [editImageFile, setEditImageFile] = useState<File | null>(null);
+  const [editImagePreview, setEditImagePreview] = useState<string | null>(null);
+  const [editImageRemoved, setEditImageRemoved] = useState(false);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
 
   const activeShelves = shelves.filter((s) => s.isActive);
   const zoneShelves = activeShelves.filter((s) => s.zone === newZone);
@@ -117,6 +148,127 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setImagePreview(reader.result as string);
     };
     reader.readAsDataURL(file);
+  };
+
+  const openEditProductModal = (prod: Product) => {
+    setEditingProduct(prod);
+    setEditSku(prod.sku);
+    setEditBarcode(prod.barcode);
+    setEditName(prod.name);
+    setEditSubtitle(prod.subtitle);
+    setEditForm(prod.form);
+    setEditUnit(prod.unit);
+    setEditServingsPerUnit(prod.servingsPerUnit || 30);
+    setEditUnitsPerCarton(prod.unitsPerCarton || 24);
+    setEditCategory(prod.category);
+    setEditMinStock(prod.minCriticalStock);
+    setEditZone(prod.zone);
+    setEditStorage(prod.storageCondition || 'Oda Sıcaklığı (<25°C)');
+    setEditImageFile(null);
+    setEditImagePreview(prod.imageUrl || null);
+    setEditImageRemoved(false);
+    setEditError(null);
+  };
+
+  const closeEditProductModal = () => {
+    setEditingProduct(null);
+    setEditImageFile(null);
+    setEditImagePreview(null);
+    setEditImageRemoved(false);
+    setEditError(null);
+  };
+
+  const handleEditImageSelect = (file: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setEditError('Lütfen geçerli bir görsel dosyası seçin (PNG, JPG, WEBP vb.).');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setEditError("Seçilen görsel 5 MB'dan küçük olmalıdır.");
+      return;
+    }
+    setEditError(null);
+    setEditImageFile(file);
+    setEditImageRemoved(false);
+    const reader = new FileReader();
+    reader.onload = () => {
+      setEditImagePreview(reader.result as string);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRemoveEditImage = () => {
+    setEditImageFile(null);
+    setEditImagePreview(null);
+    setEditImageRemoved(true);
+  };
+
+  const handleSaveEditedProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProduct || isSavingEdit) return;
+
+    const sku = editSku.trim().toUpperCase();
+    const barcode = editBarcode.trim();
+    const name = editName.trim();
+
+    if (!sku || !barcode || !name) {
+      setEditError('Lütfen SKU, Barkod ve Ürün Adı alanlarını doldurunuz.');
+      return;
+    }
+    if (products.some((p) => p.id !== editingProduct.id && p.sku.toUpperCase() === sku)) {
+      setEditError(`"${sku}" ürün kodu (SKU) başka bir ürün kartında zaten kayıtlı.`);
+      return;
+    }
+    if (products.some((p) => p.id !== editingProduct.id && p.barcode === barcode)) {
+      setEditError(`"${barcode}" barkodu başka bir ürün kartına tanımlı.`);
+      return;
+    }
+
+    setIsSavingEdit(true);
+    setEditError(null);
+    try {
+      let finalImageUrl: string | undefined = editImageRemoved
+        ? undefined
+        : editingProduct.imageUrl;
+
+      if (editImageFile) {
+        const uploadRes = await uploadProductImage(editImageFile, 'Admin');
+        if (uploadRes.url) {
+          finalImageUrl = uploadRes.url;
+        }
+      }
+
+      const updated: Product = {
+        ...editingProduct,
+        sku,
+        barcode,
+        name,
+        subtitle: editSubtitle.trim() || `${editForm} Takviye Edici Gıda`,
+        form: editForm,
+        unit: editUnit,
+        servingsPerUnit: Number(editServingsPerUnit) > 0 ? Number(editServingsPerUnit) : 30,
+        unitsPerCarton: Number(editUnitsPerCarton) > 0 ? Number(editUnitsPerCarton) : 24,
+        category: editCategory,
+        minCriticalStock: Number(editMinStock) >= 0 ? Number(editMinStock) : 0,
+        zone: editZone,
+        storageCondition: editStorage.trim() || 'Oda Sıcaklığı (<25°C)',
+        imageUrl: finalImageUrl,
+      };
+
+      const res = await onUpdateProduct(updated);
+      if (res && !res.success) {
+        setEditError(res.error || 'Ürün kartı güncellenemedi.');
+        return;
+      }
+
+      showNotice(`"${updated.name}" (${updated.sku}) ürün kartı veritabanında güncellendi.`);
+      closeEditProductModal();
+    } catch (err: any) {
+      setEditError(err?.message || 'Ürün güncellenirken beklenmeyen bir hata oluştu.');
+    } finally {
+      setIsSavingEdit(false);
+    }
   };
 
   // New Shelf Form State
@@ -220,9 +372,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       subtitle: newSubtitle.trim() || `${newForm} Takviye Edici Gıda`,
       form: newForm,
       unit: newUnit,
-      unitsPerCarton: 24,
+      servingsPerUnit: Number(newServingsPerUnit) > 0 ? Number(newServingsPerUnit) : 30,
+      unitsPerCarton: Number(newUnitsPerCarton) > 0 ? Number(newUnitsPerCarton) : 24,
       category: newCategory,
-      minCriticalStock: Number(newMinStock) || 30,
+      minCriticalStock: Number(newMinStock) >= 0 ? Number(newMinStock) : 5,
       zone: newZone,
       storageCondition: newStorage,
       imageUrl: finalImageUrl,
@@ -540,15 +693,45 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Kritik Eşik
+                    {newUnit} İçi {getServingLabel(newForm)}
                   </label>
                   <input
                     type="number"
                     min="1"
+                    value={newServingsPerUnit}
+                    onChange={(e) => setNewServingsPerUnit(Number(e.target.value))}
+                    className="w-full px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs font-mono text-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Koli İçi ({newUnit})
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={newUnitsPerCarton}
+                    onChange={(e) => setNewUnitsPerCarton(Number(e.target.value))}
+                    className="w-full px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs font-mono text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Kritik Eşik (Koli)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
                     value={newMinStock}
                     onChange={(e) => setNewMinStock(Number(e.target.value))}
                     className="w-full px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs font-mono text-slate-900"
                   />
+                  <span className="block text-[10px] text-teal-700 font-medium mt-1">
+                    = {Math.max(0, newMinStock) * Math.max(1, newUnitsPerCarton)} {newUnit} • İmha: {Math.max(30, Math.max(1, newServingsPerUnit) * 2)} gün
+                  </span>
                 </div>
               </div>
 
@@ -664,7 +847,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   Kayıtlı Ürün Kartları &amp; Kritik Stok Eşikleri
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Ürünlerin kritik uyarı sınırlarını güncelleyebilir veya katalogdan kaldırabilirsiniz
+                  Ürün kartlarını düzenleyebilir, fotoğraf/barkod/tür güncelleyebilir veya katalogdan kaldırabilirsiniz
                 </p>
               </div>
               <span className="text-xs font-mono font-semibold text-slate-600 bg-slate-100 px-2.5 py-1 rounded-md">
@@ -711,9 +894,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           <p className="text-xs text-slate-500">
                             Mevcut Toplam Stok:{' '}
                             <strong className="font-mono text-slate-800">
-                              {totalStock} {prod.unit}
+                              {getTotalStockInCartons(prod).toFixed(1).replace(/\.0$/, '')} Koli ({totalStock} {prod.unit})
                             </strong>{' '}
-                            ({prod.batches.length} Parti)
+                            • {prod.servingsPerUnit} {getServingLabel(prod.form)}/{prod.unit} (İmha: {getProductDisposalDays(prod, systemRules.minExpiryDaysForExit)}g) • {prod.batches.length} Parti
                           </p>
                         </div>
                       </div>
@@ -721,7 +904,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <div className="flex items-center gap-3 shrink-0">
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-500 mb-0.5">
-                            Kritik Stok Sınırı
+                            Kritik Stok Sınırı (Koli)
                           </label>
                           <div className="flex items-center gap-1.5">
                             <input
@@ -733,21 +916,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               }
                               className="w-20 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-mono font-bold text-slate-900"
                             />
-                            <span className="text-xs text-slate-500">{prod.unit}</span>
+                            <span className="text-xs text-slate-500">
+                              Koli ({getCriticalStockInUnits(prod)} {prod.unit})
+                            </span>
                           </div>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onDeleteProduct(prod.id);
-                            showNotice(`${prod.sku} ürün kartı veritabanından silindi.`);
-                          }}
-                          title="Ürün Kartını Sil"
-                          className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition-colors cursor-pointer mt-4"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center gap-1.5 mt-4">
+                          <button
+                            type="button"
+                            onClick={() => openEditProductModal(prod)}
+                            title="Ürün Kartını Düzenle"
+                            className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 text-xs font-semibold transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>Düzenle</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onDeleteProduct(prod.id);
+                              showNotice(`${prod.sku} ürün kartı veritabanından silindi.`);
+                            }}
+                            title="Ürün Kartını Sil"
+                            className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -1308,6 +1505,321 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 ))
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Product Card Edit Modal */}
+      {editingProduct && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          onClick={closeEditProductModal}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-2xl shadow-xl w-full max-w-2xl my-8 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-2 rounded-lg bg-teal-50 text-teal-700 border border-teal-200 shrink-0">
+                  <Pencil className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold text-slate-900 truncate">
+                    Ürün Kartını Düzenle
+                  </h3>
+                  <p className="text-xs text-slate-500 truncate">
+                    {editingProduct.sku} • {editingProduct.name}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeEditProductModal}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition-colors cursor-pointer"
+                title="Kapat"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Form */}
+            <form onSubmit={handleSaveEditedProduct} className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
+              {editError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 shrink-0" />
+                  <span>{editError}</span>
+                </div>
+              )}
+
+              {/* Ürün Fotoğrafı Alanı */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                    <ImageIcon className="w-3.5 h-3.5 text-teal-700" />
+                    <span>Ürün Fotoğrafı</span>
+                  </span>
+                  <span className="text-[11px] text-slate-400">PNG, JPG, WEBP • Maks. 5 MB</span>
+                </div>
+
+                {editImagePreview ? (
+                  <div className="rounded-xl border border-teal-200 bg-teal-50/40 p-3 flex flex-wrap items-center gap-3">
+                    <img
+                      src={editImagePreview}
+                      alt={editName || 'Ürün görseli'}
+                      className="w-16 h-16 rounded-lg object-cover border border-teal-300 shadow-2xs shrink-0 bg-white"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs font-semibold text-teal-900 truncate">
+                        {editImageFile ? editImageFile.name : 'Mevcut ürün fotoğrafı'}
+                      </p>
+                      <span className="text-[11px] text-teal-700">
+                        {editImageFile
+                          ? `${(editImageFile.size / 1024).toFixed(1)} KB • Yeni görsel yüklenecek`
+                          : 'Değiştirmek veya kaldırmak için yandaki butonları kullanın'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <label
+                        htmlFor="admin-edit-product-image"
+                        className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-teal-50 text-teal-700 border border-teal-200 text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Değiştir</span>
+                        <input
+                          id="admin-edit-product-image"
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => handleEditImageSelect(e.target.files?.[0] || null)}
+                          className="hidden"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={handleRemoveEditImage}
+                        title="Fotoğrafı Kaldır"
+                        className="p-1.5 rounded-lg bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 border border-slate-200 hover:border-rose-200 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <label
+                    htmlFor="admin-edit-product-image-empty"
+                    className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl border-2 border-dashed border-slate-300 hover:border-teal-500 bg-slate-50 hover:bg-teal-50/40 text-slate-600 hover:text-teal-800 text-xs font-medium transition-all cursor-pointer group"
+                  >
+                    <Upload className="w-4 h-4 text-slate-400 group-hover:text-teal-600" />
+                    <span>Ürün Fotoğrafı Ekle / Yükle</span>
+                    <input
+                      id="admin-edit-product-image-empty"
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => handleEditImageSelect(e.target.files?.[0] || null)}
+                      className="hidden"
+                    />
+                  </label>
+                )}
+              </div>
+
+              {/* SKU & Barkod */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Ürün Kodu (SKU) *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editSku}
+                    onChange={(e) => setEditSku(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs font-mono text-slate-900 focus:outline-none focus:border-teal-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    EAN-13 Barkod *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editBarcode}
+                    onChange={(e) => setEditBarcode(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs font-mono text-slate-900 focus:outline-none focus:border-teal-600"
+                  />
+                </div>
+              </div>
+
+              {/* Ürün Adı & Alt Başlık */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Ürün Adı *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Formül &amp; Ambalaj Özeti
+                  </label>
+                  <input
+                    type="text"
+                    value={editSubtitle}
+                    onChange={(e) => setEditSubtitle(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
+                  />
+                </div>
+              </div>
+
+              {/* Form (Tür), Birim, Koli İçi Adet, Kritik Eşik */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Ürün Türü (Form)
+                  </label>
+                  <select
+                    value={editForm}
+                    onChange={(e) => setEditForm(e.target.value as Product['form'])}
+                    className="w-full px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs text-slate-900"
+                  >
+                    <option value="Tablet">Tablet</option>
+                    <option value="Softjel">Softjel</option>
+                    <option value="Pastil">Pastil</option>
+                    <option value="Sıvı/Damla">Sıvı/Damla</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Birim</label>
+                  <select
+                    value={editUnit}
+                    onChange={(e) => setEditUnit(e.target.value as Product['unit'])}
+                    className="w-full px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs text-slate-900"
+                  >
+                    <option value="Kutu">Kutu</option>
+                    <option value="Şişe">Şişe</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {editUnit} İçi {getServingLabel(editForm)}
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={editServingsPerUnit}
+                    onChange={(e) => setEditServingsPerUnit(Number(e.target.value))}
+                    className="w-full px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs font-mono text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Koli İçi ({editUnit})
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={editUnitsPerCarton}
+                    onChange={(e) => setEditUnitsPerCarton(Number(e.target.value))}
+                    className="w-full px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs font-mono text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Kritik Eşik (Koli)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={editMinStock}
+                    onChange={(e) => setEditMinStock(Number(e.target.value))}
+                    className="w-full px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs font-mono text-slate-900"
+                  />
+                  <span className="block text-[10px] text-teal-700 font-medium mt-1">
+                    = {Math.max(0, editMinStock) * Math.max(1, editUnitsPerCarton)} {editUnit}
+                  </span>
+                </div>
+              </div>
+
+              {/* Kategori, Ambar Bölgesi, Saklama Koşulu */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Kategori</label>
+                  <select
+                    value={editCategory}
+                    onChange={(e) => setEditCategory(e.target.value as Product['category'])}
+                    className="w-full px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs text-slate-900"
+                  >
+                    <option value="Vitamin & Mineral">Vitamin &amp; Mineral</option>
+                    <option value="Omega & Yağ Asitleri">Omega &amp; Yağ Asitleri</option>
+                    <option value="Pastil & Bitkisel">Pastil &amp; Bitkisel</option>
+                    <option value="Bağışıklık">Bağışıklık</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Ambar Bölgesi
+                  </label>
+                  <select
+                    value={editZone}
+                    onChange={(e) => setEditZone(e.target.value as Product['zone'])}
+                    className="w-full px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs text-slate-900"
+                  >
+                    <option value="A1">A1 (Ana Raf)</option>
+                    <option value="B2">B2 (Serin Depo)</option>
+                    <option value="C1">C1 (Pastil Alanı)</option>
+                    <option value="KARANTINA">KARANTİNA</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Saklama Koşulu
+                  </label>
+                  <input
+                    type="text"
+                    value={editStorage}
+                    onChange={(e) => setEditStorage(e.target.value)}
+                    placeholder="Örn: Oda Sıcaklığı (<25°C)"
+                    className="w-full px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
+                  />
+                </div>
+              </div>
+
+              {/* Modal Footer Buttons */}
+              <div className="pt-4 border-t border-slate-200 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={closeEditProductModal}
+                  disabled={isSavingEdit}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  İptal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingEdit}
+                  className="px-5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold flex items-center gap-2 shadow-xs transition-all cursor-pointer disabled:opacity-60"
+                >
+                  {isSavingEdit ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Kaydediliyor...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save className="w-4 h-4" />
+                      <span>Değişiklikleri Kaydet</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

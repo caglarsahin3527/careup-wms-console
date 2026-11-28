@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { Search, Scan, AlertCircle, CheckCircle2, ChevronRight, X, Sparkles, Filter, Package } from 'lucide-react';
-import { Product } from '../data/mockData';
+import { Product, isProductCriticalStock, getTotalStockInCartons } from '../data/mockData';
 
 interface ProductCatalogProps {
   products: Product[];
@@ -103,7 +103,7 @@ export const ProductCatalog: React.FC<ProductCatalogProps> = ({
         ) : (
           filteredProducts.map((p) => {
             const totalStock = p.batches.reduce((sum, b) => sum + b.quantity, 0);
-            const isCritical = totalStock <= p.minCriticalStock;
+            const isCritical = isProductCriticalStock(p);
             const isSelected = selectedProduct?.id === p.id;
 
             return (

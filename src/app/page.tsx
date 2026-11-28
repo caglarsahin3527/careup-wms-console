@@ -37,6 +37,11 @@ import {
   UserRole,
   DEFAULT_SYSTEM_RULES,
   DEFAULT_SHELVES,
+  isProductCriticalStock,
+  getCriticalStockInUnits,
+  getTotalStockInCartons,
+  getProductDisposalDays,
+  getServingLabel,
 } from '@/data/mockData';
 import {
   getSupabaseClient,
@@ -267,6 +272,12 @@ export default function WmsDashboard() {
     targetShelf: string;
     note: string;
     expiryDate?: string;
+    allocations?: Array<{
+      lotNumber: string;
+      amount: number;
+      sourceShelf: string;
+      expiryDate?: string;
+    }>;
   }): { success: boolean; error?: string } => {
     if (!selectedProduct) return { success: false, error: 'Ürün seçilmedi' };
 
@@ -282,10 +293,29 @@ export default function WmsDashboard() {
       setOfflineQueue((prev) => [...prev, params]);
     }
 
+    const isMultiBatchExit =
+      params.type === 'STOK_ÇIKIŞI' &&
+      Array.isArray(params.allocations) &&
+      params.allocations.length > 0;
+
     const updatedProducts = products.map((prod) => {
       if (prod.id !== selectedProduct.id) return prod;
 
       const updatedBatches = [...prod.batches];
+
+      if (isMultiBatchExit && params.allocations) {
+        for (const alloc of params.allocations) {
+          const idx = updatedBatches.findIndex((b) => b.lotNumber === alloc.lotNumber);
+          if (idx >= 0) {
+            updatedBatches[idx] = {
+              ...updatedBatches[idx],
+              quantity: Math.max(0, updatedBatches[idx].quantity - alloc.amount),
+            };
+          }
+        }
+        return { ...prod, batches: updatedBatches };
+      }
+
       const existingBatchIndex = updatedBatches.findIndex(
         (b) => b.lotNumber === params.lotNumber
       );
@@ -335,22 +365,51 @@ export default function WmsDashboard() {
       return { ...prod, batches: updatedBatches };
     });
 
-    const newTrx: Transaction = {
-      id: `TRX-${Math.floor(10000 + Math.random() * 90000)}`,
-      timestamp: new Date().toISOString().replace('T', ' ').substring(0, 16),
-      type: params.type,
-      productSku: selectedProduct.sku,
-      productName: selectedProduct.name,
-      lotNumber: params.lotNumber,
-      amount: params.amount,
-      unit: selectedProduct.unit,
-      sourceShelf: params.sourceShelf,
-      targetShelf: params.targetShelf,
-      userRole: currentRole,
-      note: params.note,
-    };
+    const timestamp = new Date().toISOString().replace('T', ' ').substring(0, 16);
+    const createdTransactions: Transaction[] = [];
 
-    const newTransactionsList = [newTrx, ...transactions];
+    if (isMultiBatchExit && params.allocations) {
+      const splitSummary =
+        params.allocations.length > 1
+          ? ` [FEFO Otomatik Bölünmüş Çıkış: ${params.allocations
+              .map((a) => `${a.lotNumber} (${a.amount})`)
+              .join(' + ')}]`
+          : '';
+
+      params.allocations.forEach((alloc, idx) => {
+        createdTransactions.push({
+          id: `TRX-${Math.floor(10000 + Math.random() * 90000)}-${idx + 1}`,
+          timestamp,
+          type: 'STOK_ÇIKIŞI',
+          productSku: selectedProduct.sku,
+          productName: selectedProduct.name,
+          lotNumber: alloc.lotNumber,
+          amount: alloc.amount,
+          unit: selectedProduct.unit,
+          sourceShelf: alloc.sourceShelf,
+          targetShelf: params.targetShelf,
+          userRole: currentRole,
+          note: `${params.note}${splitSummary}`,
+        });
+      });
+    } else {
+      createdTransactions.push({
+        id: `TRX-${Math.floor(10000 + Math.random() * 90000)}`,
+        timestamp,
+        type: params.type,
+        productSku: selectedProduct.sku,
+        productName: selectedProduct.name,
+        lotNumber: params.lotNumber,
+        amount: params.amount,
+        unit: selectedProduct.unit,
+        sourceShelf: params.sourceShelf,
+        targetShelf: params.targetShelf,
+        userRole: currentRole,
+        note: params.note,
+      });
+    }
+
+    const newTransactionsList = [...createdTransactions, ...transactions];
     persistData(updatedProducts, newTransactionsList);
 
     const refreshed = updatedProducts.find((p) => p.id === selectedProduct.id) || null;
@@ -360,46 +419,55 @@ export default function WmsDashboard() {
     if (isOnline) {
       const sb = getSupabaseClient(currentRole);
       const targetProd = updatedProducts.find((p) => p.id === selectedProduct.id);
-      const targetBatch = targetProd?.batches.find((b) => b.lotNumber === params.lotNumber);
 
-      if (targetBatch) {
-        sb.from('batches')
-          .upsert(
-            {
-              batch_id: targetBatch.batchId,
-              product_id: selectedProduct.id,
-              lot_number: targetBatch.lotNumber,
-              expiry_date: targetBatch.expiryDate,
-              quantity: targetBatch.quantity,
-              shelf_location: targetBatch.shelfLocation,
-              is_quarantine: targetBatch.isQuarantine,
-            },
-            { onConflict: 'product_id,lot_number' }
-          )
-          .then(({ error }) => {
-            if (error) console.warn('Supabase batch upsert error:', error.message);
-          });
+      const affectedLotNumbers =
+        isMultiBatchExit && params.allocations
+          ? params.allocations.map((a) => a.lotNumber)
+          : [params.lotNumber];
+
+      for (const lotNum of affectedLotNumbers) {
+        const targetBatch = targetProd?.batches.find((b) => b.lotNumber === lotNum);
+        if (targetBatch) {
+          sb.from('batches')
+            .upsert(
+              {
+                batch_id: targetBatch.batchId,
+                product_id: selectedProduct.id,
+                lot_number: targetBatch.lotNumber,
+                expiry_date: targetBatch.expiryDate,
+                quantity: targetBatch.quantity,
+                shelf_location: targetBatch.shelfLocation,
+                is_quarantine: targetBatch.isQuarantine,
+              },
+              { onConflict: 'product_id,lot_number' }
+            )
+            .then(({ error }) => {
+              if (error) console.warn('Supabase batch upsert error:', error.message);
+            });
+        }
       }
 
-      sb.from('transactions')
-        .insert({
-          id: newTrx.id,
-          timestamp: newTrx.timestamp,
-          type: newTrx.type,
-          product_sku: newTrx.productSku,
-          product_name: newTrx.productName,
-          lot_number: newTrx.lotNumber,
-          amount: newTrx.amount,
-          unit: newTrx.unit,
-          source_shelf: newTrx.sourceShelf,
-          target_shelf: newTrx.targetShelf,
-          user_role: newTrx.userRole,
-          note: newTrx.note,
-          is_reversed: false,
-        })
-        .then(({ error }) => {
-          if (error) console.warn('Supabase transaction insert error:', error.message);
-        });
+      for (const newTrx of createdTransactions) {
+        sb.from('transactions')
+          .insert({
+            id: newTrx.id,
+            timestamp: newTrx.timestamp,
+            type: newTrx.type,
+            product_sku: newTrx.productSku,
+            product_name: newTrx.productName,
+            lot_number: newTrx.lotNumber,
+            amount: newTrx.amount,
+            unit: newTrx.unit,
+            source_shelf: newTrx.sourceShelf,
+            target_shelf: newTrx.targetShelf,
+            user_role: newTrx.userRole,
+            note: newTrx.note,
+            is_reversed: false,
+          })
+          .then(({ error }) => {
+            if (error) console.warn('Supabase transaction insert error:', error.message);
+          });
+      }
     }
 
     return { success: true };
@@ -531,6 +599,7 @@ export default function WmsDashboard() {
         subtitle: newProduct.subtitle,
         form: newProduct.form,
         unit: newProduct.unit,
+        servings_per_unit: newProduct.servingsPerUnit,
         units_per_carton: newProduct.unitsPerCarton,
         category: newProduct.category,
         min_critical_stock: newProduct.minCriticalStock,
@@ -587,6 +656,7 @@ export default function WmsDashboard() {
       subtitle: newProduct.subtitle,
       form: newProduct.form,
       unit: newProduct.unit,
+      servings_per_unit: newProduct.servingsPerUnit,
       units_per_carton: newProduct.unitsPerCarton,
       category: newProduct.category,
       min_critical_stock: newProduct.minCriticalStock,
@@ -648,6 +718,57 @@ export default function WmsDashboard() {
       .update({ min_critical_stock: newThreshold })
       .eq('id', productId)
       .then();
+  };
+
+  const handleUpdateProduct = async (
+    updatedProduct: Product
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (currentRole !== 'Admin') {
+      return {
+        success: false,
+        error: 'Yetkisiz işlem: Yalnızca Admin ürün kartını düzenleyebilir.',
+      };
+    }
+
+    const sb = getSupabaseClient(currentRole);
+    const { error } = await sb
+      .from('products')
+      .update({
+        sku: updatedProduct.sku,
+        barcode: updatedProduct.barcode,
+        name: updatedProduct.name,
+        subtitle: updatedProduct.subtitle,
+        form: updatedProduct.form,
+        unit: updatedProduct.unit,
+        servings_per_unit: updatedProduct.servingsPerUnit,
+        units_per_carton: updatedProduct.unitsPerCarton,
+        category: updatedProduct.category,
+        min_critical_stock: updatedProduct.minCriticalStock,
+        zone: updatedProduct.zone,
+        storage_condition: updatedProduct.storageCondition,
+        image_url: updatedProduct.imageUrl || null,
+      })
+      .eq('id', updatedProduct.id);
+
+    if (error) {
+      if (error.code === '23505') {
+        return {
+          success: false,
+          error: 'Bu SKU veya Barkod başka bir ürün kartında zaten kayıtlı.',
+        };
+      }
+      return {
+        success: false,
+        error: `Veritabanı güncelleme hatası: ${error.message}`,
+      };
+    }
+
+    const next = products.map((p) => (p.id === updatedProduct.id ? updatedProduct : p));
+    persistData(next, transactions);
+    if (selectedProduct?.id === updatedProduct.id) {
+      setSelectedProduct(updatedProduct);
+    }
+    return { success: true };
   };
 
   const handleDeleteProduct = (productId: string) => {
@@ -830,24 +951,30 @@ export default function WmsDashboard() {
   };
 
   // Summary Metrics
-  const criticalProducts = products.filter((p) => {
-    const total = p.batches.reduce((sum, b) => sum + b.quantity, 0);
-    return total <= p.minCriticalStock;
-  });
+  const criticalProducts = products.filter((p) => isProductCriticalStock(p));
 
-  const expiringBatches: { product: Product; lotNumber: string; expiryDate: string; days: number }[] = [];
+  const expiringBatches: {
+    product: Product;
+    lotNumber: string;
+    expiryDate: string;
+    days: number;
+    disposalThresholdDays: number;
+  }[] = [];
   products.forEach((p) => {
+    const disposalThresholdDays = getProductDisposalDays(p, systemRules.minExpiryDaysForExit);
     p.batches.forEach((b) => {
+      if (b.quantity <= 0) return;
       const diff = Math.ceil(
         (new Date(b.expiryDate).getTime() - new Date('2026-11-22').getTime()) /
           (1000 * 60 * 60 * 24)
       );
-      if (diff <= systemRules.minExpiryDaysForExit) {
+      if (diff <= disposalThresholdDays) {
         expiringBatches.push({
           product: p,
           lotNumber: b.lotNumber,
           expiryDate: b.expiryDate,
           days: diff,
+          disposalThresholdDays,
         });
       }
     });
@@ -1051,6 +1178,152 @@ export default function WmsDashboard() {
 
         {activeScreen === 'HOME' ? (
           <>
+            {/* Top Priority Operational Alerts & Action Guidance */}
+            {(criticalProducts.length > 0 || expiringBatches.length > 0) && (
+              <section
+                aria-label="Acil Operasyonel Uyarılar"
+                className="bg-gradient-to-r from-amber-50/90 via-white to-rose-50/90 border border-amber-300/80 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-amber-200/70">
+                  <div className="flex items-start sm:items-center gap-2.5">
+                    <div className="p-2 rounded-xl bg-amber-100 text-amber-800 border border-amber-300 shrink-0 mt-0.5 sm:mt-0">
+                      <AlertTriangle className="w-4 h-4 sm:w-5 sm:h-5" />
+                    </div>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                          Acil Operasyonel Uyarılar &amp; Aksiyon Rehberi
+                        </h2>
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-800 bg-rose-100 px-2 py-0.5 rounded-full border border-rose-200">
+                          {criticalProducts.length + expiringBatches.length} Öncelikli Aksiyon
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        Depo akışının aksamaması için aşağıdaki kritik stok ve miat uyarılarına öncelik verin.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 sm:gap-4">
+                  {/* Critical Stock Products */}
+                  <div className="bg-white border border-amber-200 rounded-xl p-3.5 sm:p-4 shadow-2xs space-y-3">
+                    <div className="flex items-center justify-between border-b border-amber-100 pb-2.5">
+                      <div className="flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                        <h3 className="text-sm font-bold text-slate-900">
+                          Kritik Stok Seviyesinin Altındaki Ürünler
+                        </h3>
+                      </div>
+                      <span className="text-[11px] sm:text-xs font-semibold text-amber-800 bg-amber-50 px-2 sm:px-2.5 py-0.5 rounded-full border border-amber-200 shrink-0">
+                        İkmal Gerekli ({criticalProducts.length})
+                      </span>
+                    </div>
+
+                    <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                      {criticalProducts.length === 0 ? (
+                        <div className="py-5 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                          <span>Kritik stok seviyesinin altında ürün bulunmuyor.</span>
+                        </div>
+                      ) : (
+                        criticalProducts.map((cp) => {
+                          const total = cp.batches.reduce((s, b) => s + b.quantity, 0);
+                          return (
+                            <div
+                              key={cp.id}
+                              className="p-3 rounded-xl bg-amber-50/40 border border-amber-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3"
+                            >
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono text-xs font-bold text-amber-900">
+                                    {cp.sku}
+                                  </span>
+                                  <span className="text-xs font-bold text-slate-900">{cp.name}</span>
+                                </div>
+                                <span className="text-[11px] text-slate-600">
+                                  Mevcut:{' '}
+                                  <strong className="text-amber-700">
+                                    {getTotalStockInCartons(cp).toFixed(1).replace(/\.0$/, '')} Koli ({total} {cp.unit})
+                                  </strong>{' '}
+                                  • Kritik Eşik: {cp.minCriticalStock} Koli ({getCriticalStockInUnits(cp)} {cp.unit})
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedProduct(cp);
+                                  setActiveScreen('STOK_GİRİŞİ');
+                                }}
+                                className="w-full sm:w-auto px-3 py-2 sm:py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shrink-0 cursor-pointer text-center transition-colors"
+                              >
+                                Sipariş Oluştur
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Expiring Batches (< 30 Days) */}
+                  <div className="bg-white border border-rose-200 rounded-xl p-3.5 sm:p-4 shadow-2xs space-y-3">
+                    <div className="flex items-center justify-between border-b border-rose-100 pb-2.5">
+                      <div className="flex items-center gap-2">
+                        <Clock className="w-4 h-4 text-rose-600 shrink-0" />
+                        <h3 className="text-sm font-bold text-slate-900">
+                          SKT İmha / Karantina Sınırındaki Partiler (Servis Bazlı)
+                        </h3>
+                      </div>
+                      <span className="text-[11px] sm:text-xs font-semibold text-rose-800 bg-rose-50 px-2 sm:px-2.5 py-0.5 rounded-full border border-rose-200 shrink-0">
+                        İmha / Karantina ({expiringBatches.length})
+                      </span>
+                    </div>
+
+                    <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                      {expiringBatches.length === 0 ? (
+                        <div className="py-5 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                          <span>Miadı imha/karantina sınırında olan parti bulunmuyor.</span>
+                        </div>
+                      ) : (
+                        expiringBatches.map((item) => (
+                          <div
+                            key={`${item.product.id}-${item.lotNumber}`}
+                            className="p-3 rounded-xl bg-rose-50/50 border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3"
+                          >
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono text-xs font-bold text-rose-800">
+                                  {item.lotNumber}
+                                </span>
+                                <span className="text-xs font-bold text-slate-900">
+                                  {item.product.name}
+                                </span>
+                              </div>
+                              <span className="text-[11px] text-rose-700 font-medium">
+                                SKT: {item.expiryDate} ({item.days} gün kaldı • {item.product.servingsPerUnit} {getServingLabel(item.product.form)} → {item.disposalThresholdDays} gün imha eşiği)
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedProduct(item.product);
+                                setActiveScreen('TRANSFER');
+                              }}
+                              className="w-full sm:w-auto px-3 py-2 sm:py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold shrink-0 cursor-pointer text-center transition-colors"
+                            >
+                              İmha / Karantinaya Ayır
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </section>
+            )}
+
             {/* Top Welcome & Operational KPI Summary */}
             <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 shadow-2xs space-y-4 sm:space-y-5">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4 pb-4 sm:pb-5 border-b border-slate-100">
@@ -1232,115 +1505,6 @@ export default function WmsDashboard() {
                 );
               })}
             </div>
-
-            {/* Real-World Operational Alerts: Critical Stock & Expiring Batches Table */}
-            {(criticalProducts.length > 0 || expiringBatches.length > 0) && (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
-                {/* Critical Stock Products */}
-                <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                    <div className="flex items-center gap-2">
-                      <AlertTriangle className="w-4 h-4 text-amber-600" />
-                      <h3 className="text-sm font-bold text-slate-900">
-                        Kritik Stok Seviyesinin Altındaki Ürünler
-                      </h3>
-                    </div>
-                    <span className="text-[11px] sm:text-xs font-semibold text-amber-800 bg-amber-50 px-2 sm:px-2.5 py-0.5 rounded-full border border-amber-200 shrink-0">
-                      İkmal Gerekli
-                    </span>
-                  </div>
-
-                  <div className="space-y-2">
-                    {criticalProducts.map((cp) => {
-                      const total = cp.batches.reduce((s, b) => s + b.quantity, 0);
-                      return (
-                        <div
-                          key={cp.id}
-                          className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3"
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono text-xs font-bold text-slate-700">
-                                {cp.sku}
-                              </span>
-                              <span className="text-xs font-bold text-slate-900">{cp.name}</span>
-                            </div>
-                            <span className="text-[11px] text-slate-500">
-                              Mevcut: <strong className="text-amber-700">{total} {cp.unit}</strong> • Kritik Eşik: {cp.minCriticalStock} {cp.unit}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedProduct(cp);
-                              setActiveScreen('STOK_GİRİŞİ');
-                            }}
-                            className="w-full sm:w-auto px-3 py-2 sm:py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shrink-0 cursor-pointer text-center"
-                          >
-                            Mal Kabul Yap
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Expiring Batches (< 30 Days) */}
-                <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                    <div className="flex items-center gap-2">
-                      <Clock className="w-4 h-4 text-rose-600" />
-                      <h3 className="text-sm font-bold text-slate-900">
-                        Son Kullanma Tarihi Yaklaşan Partiler (&lt; {systemRules.minExpiryDaysForExit} Gün)
-                      </h3>
-                    </div>
-                    <span className="text-[11px] sm:text-xs font-semibold text-rose-800 bg-rose-50 px-2 sm:px-2.5 py-0.5 rounded-full border border-rose-200 shrink-0">
-                      Sevkiyat Kısıtlı
-                    </span>
-                  </div>
-
-                  <div className="space-y-2">
-                    {expiringBatches.length === 0 ? (
-                      <div className="py-6 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                        <span>Miadı kritik sınırda olan parti bulunmuyor.</span>
-                      </div>
-                    ) : (
-                      expiringBatches.map((item) => (
-                        <div
-                          key={`${item.product.id}-${item.lotNumber}`}
-                          className="p-3 rounded-xl bg-rose-50/50 border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3"
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono text-xs font-bold text-rose-800">
-                                {item.lotNumber}
-                              </span>
-                              <span className="text-xs font-bold text-slate-900">
-                                {item.product.name}
-                              </span>
-                            </div>
-                            <span className="text-[11px] text-rose-700 font-medium">
-                              SKT: {item.expiryDate} ({item.days} gün kaldı — Normal çıkışa kapalı)
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedProduct(item.product);
-                              setActiveScreen('TRANSFER');
-                            }}
-                            className="w-full sm:w-auto px-3 py-2 sm:py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold shrink-0 cursor-pointer text-center"
-                          >
-                            Karantinaya Ayır
-                          </button>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
           </>
         ) : activeScreen === 'AUDIT_LOG' ? (
           <AuditTrail
@@ -1366,6 +1530,7 @@ export default function WmsDashboard() {
             users={users}
             systemRules={systemRules}
             onAddProduct={handleAddProduct}
+            onUpdateProduct={handleUpdateProduct}
             onUpdateProductThreshold={handleUpdateProductThreshold}
             onDeleteProduct={handleDeleteProduct}
             onAddShelf={handleAddShelf}

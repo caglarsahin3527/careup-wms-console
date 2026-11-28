@@ -25,6 +25,10 @@ import {
   UserRole,
   ShelfLocation,
   SystemRules,
+  isProductCriticalStock,
+  getTotalStockInCartons,
+  getProductDisposalDays,
+  getServingLabel,
 } from '../data/mockData';
 import { BarcodeScannerCard } from './BarcodeScannerCard';
 
@@ -54,6 +58,12 @@ interface OperationStepViewProps {
     targetShelf: string;
     note: string;
     expiryDate?: string;
+    allocations?: Array<{
+      lotNumber: string;
+      amount: number;
+      sourceShelf: string;
+      expiryDate?: string;
+    }>;
   }) => { success: boolean; error?: string };
 }
 
@@ -172,10 +182,61 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
     : null;
 
   const today = new Date('2026-11-22');
+  const getDaysUntilExpiry = (expiryDate: string) =>
+    Math.ceil((new Date(expiryDate).getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+
   const expDate = new Date(activeBatch?.expiryDate || '2027-01-01');
   const diffDays = activeBatch
     ? Math.ceil((expDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24))
     : 9999;
+
+  const productExpiryThreshold = selectedProduct
+    ? getProductDisposalDays(selectedProduct, systemRules.minExpiryDaysForExit)
+    : systemRules.minExpiryDaysForExit;
+
+  // FEFO eligible batches for automatic multi-batch exit (valid SKT, not quarantined, qty > 0)
+  const eligibleFefoBatches = selectedProduct
+    ? [...selectedProduct.batches]
+        .filter(
+          (b) =>
+            b.quantity > 0 &&
+            !b.isQuarantine &&
+            !b.shelfLocation.includes('KARANTINA') &&
+            getDaysUntilExpiry(b.expiryDate) > productExpiryThreshold
+        )
+        .sort((a, b) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime())
+    : [];
+
+  const totalEligibleFefoStock = eligibleFefoBatches.reduce((sum, b) => sum + b.quantity, 0);
+
+  const fefoAllocations = React.useMemo(() => {
+    if (mode !== 'STOK_ÇIKIŞI' || !selectedProduct || amount <= 0 || amount > totalEligibleFefoStock) {
+      return [];
+    }
+    let remaining = amount;
+    const plan: Array<{
+      lotNumber: string;
+      amount: number;
+      sourceShelf: string;
+      expiryDate: string;
+    }> = [];
+    for (const batch of eligibleFefoBatches) {
+      if (remaining <= 0) break;
+      const take = Math.min(batch.quantity, remaining);
+      if (take > 0) {
+        plan.push({
+          lotNumber: batch.lotNumber,
+          amount: take,
+          sourceShelf: batch.shelfLocation,
+          expiryDate: batch.expiryDate,
+        });
+        remaining -= take;
+      }
+    }
+    return plan;
+  }, [mode, selectedProduct, amount, totalEligibleFefoStock, eligibleFefoBatches]);
+
+  const fefoAllocationMap = new Map(fefoAllocations.map((a) => [a.lotNumber, a.amount]));
 
   // RBAC Check for SAYIM_DÜZELTME: If Depo Çalışanı opens it, show clean full-view Unauthorized Screen
   if (mode === 'SAYIM_DÜZELTME' && currentRole === 'Depo Çalışanı') {
@@ -244,31 +305,67 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
         });
         return;
       }
-    } else {
-      if (!activeBatch) {
+    } else if (mode === 'STOK_ÇIKIŞI') {
+      if (selectedProduct.batches.length === 0) {
         setValidationError({
           title: 'İşlem Yapılacak Parti Bulunamadı',
           message: 'Bu ürünün henüz kayıtlı bir stok partisi bulunmamaktadır. Önce "Stok Girişi (Mal Kabul)" işlemi yapınız.',
         });
         return;
       }
-    }
 
-    // Real-world operational validations inside the form
-    if (mode === 'STOK_ÇIKIŞI' && activeBatch) {
-      if (amount > activeBatch.quantity) {
+      if (eligibleFefoBatches.length === 0) {
+        const expiringBatches = selectedProduct.batches.filter(
+          (b) =>
+            b.quantity > 0 &&
+            !b.isQuarantine &&
+            !b.shelfLocation.includes('KARANTINA') &&
+            getDaysUntilExpiry(b.expiryDate) <= productExpiryThreshold
+        );
+        if (expiringBatches.length > 0) {
+          const earliest = [...expiringBatches].sort(
+            (a, b) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime()
+          )[0];
+          const earliestDays = getDaysUntilExpiry(earliest.expiryDate);
+          setValidationError({
+            title: `SKT İmha / Karantina Kısıtı (< ${productExpiryThreshold} Gün)`,
+            message: `Bu ürün ${selectedProduct.servingsPerUnit} ${getServingLabel(selectedProduct.form)} içerdiği için SKT'ye ${productExpiryThreshold} gün kala imhaya/karantinaya ayrılır. Mevcut parti (${earliest.lotNumber}, SKT: ${earliest.expiryDate}, kalan ${earliestDays} gün) normal sevkiyata kapalıdır.`,
+            canRedirectQuarantine: true,
+          });
+          return;
+        }
+
+        const quarantinedStock = selectedProduct.batches
+          .filter((b) => b.quantity > 0 && (b.isQuarantine || b.shelfLocation.includes('KARANTINA')))
+          .reduce((sum, b) => sum + b.quantity, 0);
+
+        if (quarantinedStock > 0) {
+          setValidationError({
+            title: 'Karantina Stoku Sevkiyat Kısıtı',
+            message: `Bu ürünün mevcut ${quarantinedStock} ${selectedProduct.unit} stoku Karantina bölgesinde bulunduğu için sevkiyat çıkışı yapılamaz.`,
+          });
+          return;
+        }
+
         setValidationError({
-          title: 'Yetersiz Parti Stoku (Negatif Stok Koruması)',
-          message: `Seçili partide (${activeBatch.lotNumber}) yalnızca ${activeBatch.quantity} ${selectedProduct.unit} kullanılabilir stok bulunmaktadır. Talep edilen ${amount} ${selectedProduct.unit} çıkış işlemi gerçekleştirilemez.`,
+          title: 'Yetersiz Stok',
+          message: 'Bu ürün için sevkiyata uygun kullanılabilir stok bulunmamaktadır.',
         });
         return;
       }
 
-      if (diffDays <= systemRules.minExpiryDaysForExit) {
+      if (amount > totalEligibleFefoStock) {
         setValidationError({
-          title: `Miad (SKT) Sevkiyat Kısıtı (< ${systemRules.minExpiryDaysForExit} Gün)`,
-          message: `${activeBatch.lotNumber} numaralı partinin son kullanma tarihine (${activeBatch.expiryDate}) ${diffDays} gün kalmıştır. Yasal gıda güvenliği kuralları gereği bu partiden müşteriye sevkiyat çıkışı yapılamaz; lütfen ürünü Karantina rafına transfer ediniz.`,
-          canRedirectQuarantine: true,
+          title: 'Yetersiz Stok (Negatif Stok Koruması)',
+          message: `SKT ve depo kurallarına uygun tüm partilerde toplam ${totalEligibleFefoStock} ${selectedProduct.unit} kullanılabilir stok bulunmaktadır. Talep edilen ${amount} ${selectedProduct.unit} çıkış işlemi gerçekleştirilemez.`,
+        });
+        return;
+      }
+    } else {
+      if (!activeBatch) {
+        setValidationError({
+          title: 'İşlem Yapılacak Parti Bulunamadı',
+          message: 'Bu ürünün henüz kayıtlı bir stok partisi bulunmamaktadır. Önce "Stok Girişi (Mal Kabul)" işlemi yapınız.',
         });
         return;
       }
@@ -285,6 +382,37 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
 
     setIsSubmitting(true);
 
+    if (mode === 'STOK_ÇIKIŞI') {
+      const lotSummary = fefoAllocations
+        .map((a) => `${a.lotNumber}: ${a.amount} ${selectedProduct.unit}`)
+        .join(', ');
+
+      const res = onExecuteTransaction({
+        type: 'STOK_ÇIKIŞI',
+        lotNumber: fefoAllocations.map((a) => a.lotNumber).join(', '),
+        amount: Number(amount),
+        sourceShelf: fefoAllocations[0]?.sourceShelf || 'DEPO',
+        targetShelf: 'SEVKİYAT_ÇIKIŞ',
+        note:
+          note.trim() ||
+          (isOnline ? `${meta.title} işlemi tamamlandı.` : 'Çevrimdışı saha kuyruğu kaydı'),
+        expiryDate: fefoAllocations[0]?.expiryDate,
+        allocations: fefoAllocations,
+      });
+
+      if (res.success) {
+        setSuccessBanner(
+          `${selectedProduct.name} için toplam ${amount} ${selectedProduct.unit} FEFO çıkışı tamamlandı (${lotSummary}).`
+        );
+        setNote('');
+      }
+
+      setTimeout(() => {
+        setIsSubmitting(false);
+      }, 600);
+      return;
+    }
+
     const executedLotNumber = mode === 'STOK_GİRİŞİ' ? entryLotNumber.trim().toUpperCase() : (activeBatch?.lotNumber || '');
 
     const res = onExecuteTransaction({
@@ -295,8 +423,6 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
       targetShelf:
         mode === 'STOK_GİRİŞİ' || mode === 'TRANSFER'
           ? targetShelf
-          : mode === 'STOK_ÇIKIŞI'
-          ? 'SEVKİYAT_ÇIKIŞ'
           : (activeBatch?.shelfLocation || targetShelf),
       note:
         note.trim() ||
@@ -323,7 +449,8 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
   const totalStock = selectedProduct
     ? selectedProduct.batches.reduce((sum, b) => sum + b.quantity, 0)
     : 0;
-  const isCritical = selectedProduct ? totalStock <= selectedProduct.minCriticalStock : false;
+  const totalCartons = selectedProduct ? getTotalStockInCartons(selectedProduct) : 0;
+  const isCritical = selectedProduct ? isProductCriticalStock(selectedProduct) : false;
 
   return (
     <div className="space-y-4 sm:space-y-6">
@@ -428,8 +555,8 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
                     }`}
                   >
                     {isCritical
-                      ? `Kritik (${totalStock} / Eşik: ${selectedProduct.minCriticalStock} ${selectedProduct.unit})`
-                      : `Stok: ${totalStock} ${selectedProduct.unit}`}
+                      ? `Kritik (${totalCartons.toFixed(1).replace(/\.0$/, '')} Koli / Eşik: ${selectedProduct.minCriticalStock} Koli)`
+                      : `Stok: ${totalCartons.toFixed(1).replace(/\.0$/, '')} Koli (${totalStock} ${selectedProduct.unit})`}
                   </span>
                 </div>
 
@@ -495,30 +622,39 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
                       Parti (Lot &amp; SKT) Dağılımı:
                     </span>
                     <span className="text-[11px] text-slate-500 hidden sm:inline">
-                      İşlem yapmak istediğiniz partiye tıklayın
+                      {mode === 'STOK_ÇIKIŞI'
+                        ? 'FEFO kuralına göre otomatik tahsis edilir'
+                        : 'İşlem yapmak istediğiniz partiye tıklayın'}
                     </span>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
                     {selectedProduct.batches.map((b) => {
-                      const isSelected = b.lotNumber === selectedLot;
+                      const isExitMode = mode === 'STOK_ÇIKIŞI';
+                      const allocatedAmount = isExitMode ? fefoAllocationMap.get(b.lotNumber) || 0 : 0;
+                      const isSelected = isExitMode ? allocatedAmount > 0 : b.lotNumber === selectedLot;
                       const isFefo = fefoBatch?.lotNumber === b.lotNumber;
-                      const batchDays = Math.ceil(
-                        (new Date(b.expiryDate).getTime() - today.getTime()) /
-                          (1000 * 60 * 60 * 24)
-                      );
-                      const isExpiring = batchDays <= systemRules.minExpiryDaysForExit;
+                      const batchDays = getDaysUntilExpiry(b.expiryDate);
+                      const isExpiring = batchDays <= productExpiryThreshold;
+                      const isQuarantined = b.isQuarantine || b.shelfLocation.includes('KARANTINA');
 
                       return (
                         <div
                           key={b.batchId}
                           onClick={() => {
+                            if (isExitMode) return;
                             setSelectedLot(b.lotNumber);
                             setValidationError(null);
                           }}
-                          className={`p-3 sm:p-3.5 rounded-xl border-2 transition-all cursor-pointer flex items-center justify-between gap-2 active:scale-[0.99] ${
+                          className={`p-3 sm:p-3.5 rounded-xl border-2 transition-all flex items-center justify-between gap-2 ${
+                            isExitMode ? 'cursor-default' : 'cursor-pointer active:scale-[0.99]'
+                          } ${
                             isSelected
-                              ? 'bg-teal-50/50 border-teal-700 shadow-xs'
+                              ? isExitMode
+                                ? 'bg-emerald-50/60 border-emerald-600 shadow-xs'
+                                : 'bg-teal-50/50 border-teal-700 shadow-xs'
+                              : isExitMode
+                              ? 'bg-slate-50/80 border-slate-200'
                               : 'bg-slate-50/80 border-slate-200 hover:border-slate-300'
                           }`}
                         >
@@ -527,14 +663,24 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
                               <span className="font-mono text-xs sm:text-sm font-bold text-slate-900">
                                 {b.lotNumber}
                               </span>
-                              {isFefo && !isExpiring && (
+                              {isFefo && !isExpiring && !isQuarantined && (
                                 <span className="text-[10px] sm:text-[11px] font-bold bg-teal-700 text-white px-1.5 py-0.5 rounded">
                                   FEFO
+                                </span>
+                              )}
+                              {isExitMode && allocatedAmount > 0 && (
+                                <span className="text-[10px] sm:text-[11px] font-bold bg-emerald-700 text-white px-1.5 py-0.5 rounded font-mono">
+                                  -{allocatedAmount} {selectedProduct.unit}
                                 </span>
                               )}
                               {isExpiring && (
                                 <span className="text-[10px] sm:text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300 px-1.5 py-0.5 rounded">
                                   SKT {batchDays}g
+                                </span>
+                              )}
+                              {isQuarantined && (
+                                <span className="text-[10px] sm:text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded">
+                                  Karantina
                                 </span>
                               )}
                             </div>
@@ -615,7 +761,9 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
                         {meta.title} Kayıt Formu
                       </h3>
                       <span className="text-xs font-mono font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
-                        Parti: {mode === 'STOK_GİRİŞİ' ? entryLotNumber : activeBatch?.lotNumber}
+                        {mode === 'STOK_ÇIKIŞI'
+                          ? 'Otomatik FEFO Tahsisi'
+                          : `Parti: ${mode === 'STOK_GİRİŞİ' ? entryLotNumber : activeBatch?.lotNumber}`}
                       </span>
                     </div>
 
@@ -661,26 +809,24 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
                       </div>
                     )}
 
-                    {/* FEFO Warning if user selected a later-expiring batch during exit */}
-                    {mode === 'STOK_ÇIKIŞI' &&
-                      systemRules.enforceFefoPriority &&
-                      fefoBatch &&
-                      activeBatch &&
-                      fefoBatch.lotNumber !== activeBatch.lotNumber && (
-                        <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                          <span>
-                            <strong>FEFO Önerisi:</strong> SKT&apos;si daha yakın olan{' '}
-                            <strong className="font-mono">{fefoBatch.lotNumber}</strong> ({fefoBatch.expiryDate}) partisi mevcut.
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedLot(fefoBatch.lotNumber)}
-                            className="px-2.5 py-1.5 rounded-lg bg-amber-600 text-white font-semibold shrink-0 cursor-pointer text-center"
-                          >
-                            FEFO Partisini Seç
-                          </button>
+                    {/* Automatic FEFO Multi-Batch Allocation Summary */}
+                    {mode === 'STOK_ÇIKIŞI' && fefoAllocations.length > 0 && (
+                      <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-900 space-y-1">
+                        <div className="font-bold text-emerald-800">
+                          Otomatik FEFO Düşüm Planı:
                         </div>
-                      )}
+                        <div className="font-mono text-[11px] sm:text-xs flex flex-wrap items-center gap-1.5">
+                          {fefoAllocations.map((alloc, idx) => (
+                            <React.Fragment key={alloc.lotNumber}>
+                              {idx > 0 && <span className="text-emerald-500">→</span>}
+                              <span className="bg-white border border-emerald-200 px-2 py-0.5 rounded font-semibold">
+                                {alloc.lotNumber}: -{alloc.amount} {selectedProduct.unit}
+                              </span>
+                            </React.Fragment>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     {mode === 'STOK_GİRİŞİ' && (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
@@ -759,25 +905,49 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
                               +{preset}
                             </button>
                           ))}
-                          {activeBatch && mode !== 'STOK_GİRİŞİ' && (
-                            <button
-                              type="button"
-                              onClick={() => setAmount(activeBatch.quantity)}
-                              className="px-2 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 text-[11px] font-semibold border border-teal-200"
-                            >
-                              Tümü ({activeBatch.quantity})
-                            </button>
+                          {mode === 'STOK_ÇIKIŞI' ? (
+                            totalEligibleFefoStock > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setAmount(totalEligibleFefoStock)}
+                                className="px-2 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 text-[11px] font-semibold border border-teal-200"
+                              >
+                                Tümü ({totalEligibleFefoStock})
+                              </button>
+                            )
+                          ) : (
+                            activeBatch &&
+                            mode !== 'STOK_GİRİŞİ' && (
+                              <button
+                                type="button"
+                                onClick={() => setAmount(activeBatch.quantity)}
+                                className="px-2 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 text-[11px] font-semibold border border-teal-200"
+                              >
+                                Tümü ({activeBatch.quantity})
+                              </button>
+                            )
                           )}
                         </div>
 
-                        {activeBatch && mode !== 'STOK_GİRİŞİ' && (
+                        {mode === 'STOK_ÇIKIŞI' ? (
                           <span className="text-[11px] sm:text-xs text-slate-500 mt-1.5 block">
-                            Seçili partide mevcut:{' '}
+                            Sevkiyata uygun toplam FEFO stok:{' '}
                             <strong className="text-slate-800 font-mono">
-                              {activeBatch.quantity} {selectedProduct.unit}
+                              {totalEligibleFefoStock} {selectedProduct.unit}
                             </strong>{' '}
-                            (Kalan SKT: {diffDays} gün)
+                            ({eligibleFefoBatches.length} uygun parti)
                           </span>
+                        ) : (
+                          activeBatch &&
+                          mode !== 'STOK_GİRİŞİ' && (
+                            <span className="text-[11px] sm:text-xs text-slate-500 mt-1.5 block">
+                              Seçili partide mevcut:{' '}
+                              <strong className="text-slate-800 font-mono">
+                                {activeBatch.quantity} {selectedProduct.unit}
+                              </strong>{' '}
+                              (Kalan SKT: {diffDays} gün)
+                            </span>
+                          )
                         )}
                       </div>
 

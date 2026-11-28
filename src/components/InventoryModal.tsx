@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { Package, Search, X, CheckCircle2, AlertTriangle } from 'lucide-react';
-import { Product } from '../data/mockData';
+import { Product, isProductCriticalStock, getTotalStockInCartons } from '../data/mockData';
 
 interface InventoryModalProps {
   isOpen: boolean;
@@ -75,7 +75,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
           ) : (
             filtered.map((p) => {
               const totalStock = p.batches.reduce((sum, b) => sum + b.quantity, 0);
-              const isCritical = totalStock <= p.minCriticalStock;
+              const totalCartons = getTotalStockInCartons(p);
+              const isCritical = isProductCriticalStock(p);
 
               return (
                 <div
@@ -103,7 +104,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
 
                   <div className="flex sm:flex-col items-center sm:items-end justify-between gap-1.5 shrink-0 pt-1.5 sm:pt-0 border-t sm:border-t-0 border-slate-100">
                     <span className="text-sm sm:text-base font-bold text-slate-900 font-mono">
-                      {totalStock} {p.unit}
+                      {totalCartons.toFixed(1).replace(/\.0$/, '')} Koli ({totalStock} {p.unit})
                     </span>
                     {isCritical ? (
                       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] sm:text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-300">

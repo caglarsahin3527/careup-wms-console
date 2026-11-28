@@ -75,9 +75,10 @@ CREATE TABLE public.products (
   subtitle TEXT NOT NULL,
   form TEXT NOT NULL CHECK (form IN ('Tablet', 'Softjel', 'Pastil', 'Sıvı/Damla')),
   unit TEXT NOT NULL CHECK (unit IN ('Kutu', 'Şişe')),
-  units_per_carton INT NOT NULL DEFAULT 24 CHECK (units_per_carton > 0),
+  servings_per_unit INT NOT NULL DEFAULT 30 CHECK (servings_per_unit > 0), -- Kutu/şişe içi tablet, softjel, pastil veya ölçek/servis adedi
+  units_per_carton INT NOT NULL DEFAULT 24 CHECK (units_per_carton > 0), -- 1 Kolideki kutu/şişe adedi
   category TEXT NOT NULL CHECK (category IN ('Vitamin & Mineral', 'Omega & Yağ Asitleri', 'Pastil & Bitkisel', 'Bağışıklık')),
-  min_critical_stock INT NOT NULL DEFAULT 30 CHECK (min_critical_stock >= 0),
+  min_critical_stock INT NOT NULL DEFAULT 5 CHECK (min_critical_stock >= 0), -- Kritik stok eşiği (KOLİ cinsinden)
   zone TEXT NOT NULL CHECK (zone IN ('A1', 'B2', 'C1', 'KARANTINA')),
   storage_condition TEXT NOT NULL,
   image_url TEXT,

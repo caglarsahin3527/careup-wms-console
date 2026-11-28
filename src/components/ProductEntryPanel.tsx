@@ -18,7 +18,16 @@ import {
   Trash2,
   Package,
 } from 'lucide-react';
-import { Product, Batch, ShelfLocation, UserRole } from '../data/mockData';
+import {
+  Product,
+  Batch,
+  ShelfLocation,
+  UserRole,
+  getServingLabel,
+  getCriticalStockInUnits,
+  getTotalStockInCartons,
+  getProductDisposalDays,
+} from '../data/mockData';
 import { CameraBarcodeScanner } from './CameraBarcodeScanner';
 import { uploadProductImage } from '../lib/supabase';
 
@@ -56,7 +65,8 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
   const [newForm, setNewForm] = useState<Product['form']>('Tablet');
   const [newUnit, setNewUnit] = useState<Product['unit']>('Kutu');
   const [newCategory, setNewCategory] = useState<Product['category']>('Vitamin & Mineral');
-  const [newMinStock, setNewMinStock] = useState<number>(30);
+  const [newServingsPerUnit, setNewServingsPerUnit] = useState<number>(30);
+  const [newMinStock, setNewMinStock] = useState<number>(5);
   const [newUnitsPerCarton, setNewUnitsPerCarton] = useState<number>(24);
   const [newZone, setNewZone] = useState<Product['zone']>('A1');
   const [newStorage, setNewStorage] = useState('Oda Sıcaklığı (<25°C)');
@@ -228,9 +238,10 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
         subtitle: newSubtitle.trim() || `${newForm} Takviye Edici Gıda`,
         form: newForm,
         unit: newUnit,
+        servingsPerUnit: Number(newServingsPerUnit) > 0 ? Number(newServingsPerUnit) : 30,
         unitsPerCarton: Number(newUnitsPerCarton) > 0 ? Number(newUnitsPerCarton) : 24,
         category: newCategory,
-        minCriticalStock: Number(newMinStock) >= 0 ? Number(newMinStock) : 30,
+        minCriticalStock: Number(newMinStock) >= 0 ? Number(newMinStock) : 5,
         zone: newZone,
         storageCondition: newStorage.trim() || 'Oda Sıcaklığı (<25°C)',
         imageUrl: finalImageUrl,
@@ -532,7 +543,7 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
               <div>
                 <label htmlFor="pe-form" className="block text-xs font-semibold text-slate-700 mb-1">Form</label>
                 <select
@@ -559,8 +570,26 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
                   <option value="Şişe">Şişe</option>
                 </select>
               </div>
+              <div className="col-span-2 sm:col-span-1">
+                <label htmlFor="pe-servings" className="block text-xs font-semibold text-slate-700 mb-1">
+                  {newUnit} İçi {getServingLabel(newForm)}
+                </label>
+                <input
+                  id="pe-servings"
+                  type="number"
+                  min="1"
+                  value={newServingsPerUnit}
+                  onChange={(e) => setNewServingsPerUnit(Number(e.target.value))}
+                  className="w-full px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs font-mono text-slate-900"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label htmlFor="pe-carton" className="block text-xs font-semibold text-slate-700 mb-1">Koli İçi</label>
+                <label htmlFor="pe-carton" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Koli İçi ({newUnit})
+                </label>
                 <input
                   id="pe-carton"
                   type="number"
@@ -569,9 +598,14 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
                   onChange={(e) => setNewUnitsPerCarton(Number(e.target.value))}
                   className="w-full px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs font-mono text-slate-900"
                 />
+                <span className="block text-[10px] text-slate-500 mt-1">
+                  1 Koli = {Math.max(1, newUnitsPerCarton)} {newUnit}
+                </span>
               </div>
               <div>
-                <label htmlFor="pe-min" className="block text-xs font-semibold text-slate-700 mb-1">Kritik Eşik</label>
+                <label htmlFor="pe-min" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Kritik Eşik (Koli)
+                </label>
                 <input
                   id="pe-min"
                   type="number"
@@ -580,6 +614,9 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
                   onChange={(e) => setNewMinStock(Number(e.target.value))}
                   className="w-full px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs font-mono text-slate-900"
                 />
+                <span className="block text-[10px] text-teal-700 font-medium mt-1">
+                  = {Math.max(0, newMinStock) * Math.max(1, newUnitsPerCarton)} {newUnit} • SKT İmha: {Math.max(30, Math.max(1, newServingsPerUnit) * 2)} gün
+                </span>
               </div>
             </div>
 
@@ -767,15 +804,17 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
                         </div>
                         <h4 className="text-sm font-bold text-slate-900 truncate">{prod.name}</h4>
                         <p className="text-xs text-slate-500 truncate">
-                          {prod.form} • Ambar {prod.zone} • Kritik Eşik: {prod.minCriticalStock} {prod.unit}
+                          {prod.form} ({prod.servingsPerUnit} {getServingLabel(prod.form)}/{prod.unit}) • Ambar {prod.zone} • Kritik Eşik: {prod.minCriticalStock} Koli ({getCriticalStockInUnits(prod)} {prod.unit}) • İmha: {getProductDisposalDays(prod)}g
                         </p>
                       </div>
                     </div>
                     <div className="text-left sm:text-right shrink-0">
                       <strong className="font-mono text-sm text-slate-900 tabular-nums">
-                        {totalStock} {prod.unit}
+                        {getTotalStockInCartons(prod).toFixed(1).replace(/\.0$/, '')} Koli
                       </strong>
-                      <span className="block text-[11px] text-slate-500">{prod.batches.length} Parti</span>
+                      <span className="block text-[11px] text-slate-500 font-mono">
+                        {totalStock} {prod.unit} • {prod.batches.length} Parti
+                      </span>
                     </div>
                   </div>
                 );

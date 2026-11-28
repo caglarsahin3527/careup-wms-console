@@ -79,6 +79,7 @@ export async function fetchAllWarehouseData() {
     subtitle: p.subtitle,
     form: p.form,
     unit: p.unit,
+    servingsPerUnit: p.servings_per_unit ?? 30,
     unitsPerCarton: p.units_per_carton,
     category: p.category,
     minCriticalStock: p.min_critical_stock,
