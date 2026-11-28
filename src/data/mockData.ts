@@ -44,26 +44,27 @@ export function getServingLabel(form: Product['form']): string {
 }
 
 /**
- * Kritik stok eşiği (KOLİ) değerini temel birim (Kutu/Şişe) cinsine çevirir.
- */
-export function getCriticalStockInUnits(product: Pick<Product, 'minCriticalStock' | 'unitsPerCarton'>): number {
-  return product.minCriticalStock * Math.max(1, product.unitsPerCarton || 1);
-}
-
-/**
  * Ürünün toplam stoğunu KOLİ cinsinden döndürür.
+ * Ecza deposunda tüm partiler ve stok hareketleri Koli bazında takip edilir.
  */
-export function getTotalStockInCartons(product: Pick<Product, 'batches' | 'unitsPerCarton'>): number {
-  const totalUnits = product.batches.reduce((sum, b) => sum + b.quantity, 0);
-  return totalUnits / Math.max(1, product.unitsPerCarton || 1);
+export function getTotalStockInCartons(product: Pick<Product, 'batches'>): number {
+  return product.batches.reduce((sum, b) => sum + b.quantity, 0);
 }
 
 /**
  * Ürünün koli bazlı kritik stok eşiğinin altında veya eşit olup olmadığını kontrol eder.
+ * Hesaplama doğrudan Koli Stoğu <= Kritik Koli Eşiği olarak yapılır.
  */
-export function isProductCriticalStock(product: Pick<Product, 'batches' | 'minCriticalStock' | 'unitsPerCarton'>): boolean {
-  const totalUnits = product.batches.reduce((sum, b) => sum + b.quantity, 0);
-  return totalUnits <= getCriticalStockInUnits(product);
+export function isProductCriticalStock(product: Pick<Product, 'batches' | 'minCriticalStock'>): boolean {
+  const totalCartons = getTotalStockInCartons(product);
+  return totalCartons <= (product.minCriticalStock || 0);
+}
+
+/**
+ * Koli miktarının kutu/şişe karşılığını hesaplar.
+ */
+export function cartonsToUnits(cartons: number, unitsPerCarton: number): number {
+  return cartons * Math.max(1, unitsPerCarton || 1);
 }
 
 /**

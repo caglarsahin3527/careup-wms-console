@@ -357,7 +357,7 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
       if (amount > totalEligibleFefoStock) {
         setValidationError({
           title: 'Yetersiz Stok (Negatif Stok Koruması)',
-          message: `SKT ve depo kurallarına uygun tüm partilerde toplam ${totalEligibleFefoStock} ${selectedProduct.unit} kullanılabilir stok bulunmaktadır. Talep edilen ${amount} ${selectedProduct.unit} çıkış işlemi gerçekleştirilemez.`,
+          message: `SKT ve depo kurallarına uygun tüm partilerde toplam ${totalEligibleFefoStock} Koli kullanılabilir stok bulunmaktadır. Talep edilen ${amount} Koli çıkış işlemi gerçekleştirilemez.`,
         });
         return;
       }
@@ -384,7 +384,7 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
 
     if (mode === 'STOK_ÇIKIŞI') {
       const lotSummary = fefoAllocations
-        .map((a) => `${a.lotNumber}: ${a.amount} ${selectedProduct.unit}`)
+        .map((a) => `${a.lotNumber}: ${a.amount} Koli`)
         .join(', ');
 
       const res = onExecuteTransaction({
@@ -402,7 +402,7 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
 
       if (res.success) {
         setSuccessBanner(
-          `${selectedProduct.name} için toplam ${amount} ${selectedProduct.unit} FEFO çıkışı tamamlandı (${lotSummary}).`
+          `${selectedProduct.name} için toplam ${amount} Koli FEFO çıkışı tamamlandı (${lotSummary}).`
         );
         setNote('');
       }
@@ -432,7 +432,7 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
 
     if (res.success) {
       setSuccessBanner(
-        `${selectedProduct.name} (${executedLotNumber}) için ${amount} ${selectedProduct.unit} işlem başarıyla kaydedildi.`
+        `${selectedProduct.name} (${executedLotNumber}) için ${amount} Koli işlem başarıyla kaydedildi.`
       );
       setNote('');
       if (mode === 'STOK_GİRİŞİ') {
@@ -555,8 +555,8 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
                     }`}
                   >
                     {isCritical
-                      ? `Kritik (${totalCartons.toFixed(1).replace(/\.0$/, '')} Koli / Eşik: ${selectedProduct.minCriticalStock} Koli)`
-                      : `Stok: ${totalCartons.toFixed(1).replace(/\.0$/, '')} Koli (${totalStock} ${selectedProduct.unit})`}
+                      ? `Kritik (${totalStock} Koli / Eşik: ${selectedProduct.minCriticalStock} Koli)`
+                      : `Stok: ${totalStock} Koli`}
                   </span>
                 </div>
 
@@ -670,7 +670,7 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
                               )}
                               {isExitMode && allocatedAmount > 0 && (
                                 <span className="text-[10px] sm:text-[11px] font-bold bg-emerald-700 text-white px-1.5 py-0.5 rounded font-mono">
-                                  -{allocatedAmount} {selectedProduct.unit}
+                                  -{allocatedAmount} Koli
                                 </span>
                               )}
                               {isExpiring && (
@@ -862,8 +862,8 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                           {mode === 'SAYIM_DÜZELTME'
-                            ? `Fiziksel Sayılan Net Miktar (${selectedProduct.unit}) *`
-                            : `İşlem Miktarı (${selectedProduct.unit}) *`}
+                            ? 'Fiziksel Sayılan Net Miktar (Koli) *'
+                            : 'İşlem Miktarı (Koli) *'}
                         </label>
                         <div className="flex items-center gap-2">
                           <button

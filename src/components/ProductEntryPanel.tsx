@@ -24,9 +24,9 @@ import {
   ShelfLocation,
   UserRole,
   getServingLabel,
-  getCriticalStockInUnits,
   getTotalStockInCartons,
   getProductDisposalDays,
+  cartonsToUnits,
 } from '../data/mockData';
 import { CameraBarcodeScanner } from './CameraBarcodeScanner';
 import { uploadProductImage } from '../lib/supabase';
@@ -718,7 +718,7 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
                 </div>
                 <div>
                   <label htmlFor="pe-qty" className="block text-[11px] font-medium text-slate-600 mb-1">
-                    Açılış Miktarı
+                    Açılış Miktarı (Koli)
                   </label>
                   <input
                     id="pe-qty"
@@ -728,6 +728,9 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
                     onChange={(e) => setInitialQty(Number(e.target.value))}
                     className="w-full px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-300 text-xs font-mono text-slate-900"
                   />
+                  <span className="block text-[10px] text-slate-500 mt-1">
+                    = {Math.max(0, initialQty) * Math.max(1, newUnitsPerCarton)} {newUnit}
+                  </span>
                 </div>
               </div>
             </div>
@@ -804,16 +807,16 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
                         </div>
                         <h4 className="text-sm font-bold text-slate-900 truncate">{prod.name}</h4>
                         <p className="text-xs text-slate-500 truncate">
-                          {prod.form} ({prod.servingsPerUnit} {getServingLabel(prod.form)}/{prod.unit}) • Ambar {prod.zone} • Kritik Eşik: {prod.minCriticalStock} Koli ({getCriticalStockInUnits(prod)} {prod.unit}) • İmha: {getProductDisposalDays(prod)}g
+                          {prod.form} ({prod.servingsPerUnit} {getServingLabel(prod.form)}/{prod.unit}) • Ambar {prod.zone} • Kritik Eşik: {prod.minCriticalStock} Koli • İmha: {getProductDisposalDays(prod)}g
                         </p>
                       </div>
                     </div>
                     <div className="text-left sm:text-right shrink-0">
                       <strong className="font-mono text-sm text-slate-900 tabular-nums">
-                        {getTotalStockInCartons(prod).toFixed(1).replace(/\.0$/, '')} Koli
+                        {totalStock} Koli
                       </strong>
                       <span className="block text-[11px] text-slate-500 font-mono">
-                        {totalStock} {prod.unit} • {prod.batches.length} Parti
+                        {prod.batches.length} Parti ({cartonsToUnits(totalStock, prod.unitsPerCarton)} {prod.unit})
                       </span>
                     </div>
                   </div>

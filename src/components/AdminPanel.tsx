@@ -31,9 +31,9 @@ import {
   SystemRules,
   UserRole,
   getServingLabel,
-  getCriticalStockInUnits,
   getTotalStockInCartons,
   getProductDisposalDays,
+  cartonsToUnits,
 } from '../data/mockData';
 import { uploadProductImage } from '../lib/supabase';
 
@@ -816,7 +816,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      Açılış Miktarı
+                      Açılış Miktarı (Koli)
                     </label>
                     <input
                       type="number"
@@ -825,6 +825,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       onChange={(e) => setInitialQty(Number(e.target.value))}
                       className="w-full px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-300 text-xs font-mono text-slate-900"
                     />
+                    <span className="block text-[10px] text-slate-500 mt-1">
+                      = {Math.max(0, initialQty) * Math.max(1, newUnitsPerCarton)} {newUnit}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -894,9 +897,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           <p className="text-xs text-slate-500">
                             Mevcut Toplam Stok:{' '}
                             <strong className="font-mono text-slate-800">
-                              {getTotalStockInCartons(prod).toFixed(1).replace(/\.0$/, '')} Koli ({totalStock} {prod.unit})
+                              {totalStock} Koli
                             </strong>{' '}
-                            • {prod.servingsPerUnit} {getServingLabel(prod.form)}/{prod.unit} (İmha: {getProductDisposalDays(prod, systemRules.minExpiryDaysForExit)}g) • {prod.batches.length} Parti
+                            • {prod.servingsPerUnit} {getServingLabel(prod.form)}/{prod.unit} (İmha: {getProductDisposalDays(prod, systemRules.minExpiryDaysForExit)}g) • {prod.batches.length} Parti ({cartonsToUnits(totalStock, prod.unitsPerCarton)} {prod.unit})
                           </p>
                         </div>
                       </div>
@@ -916,9 +919,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               }
                               className="w-20 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-mono font-bold text-slate-900"
                             />
-                            <span className="text-xs text-slate-500">
-                              Koli ({getCriticalStockInUnits(prod)} {prod.unit})
-                            </span>
+                            <span className="text-xs text-slate-500">Koli</span>
                           </div>
                         </div>
 

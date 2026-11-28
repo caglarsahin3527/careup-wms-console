@@ -159,7 +159,7 @@ export const ProductCatalog: React.FC<ProductCatalogProps> = ({
                     <span className="text-sm font-bold font-mono text-slate-900 tabular-nums">
                       {totalStock}
                     </span>
-                    <span className="text-2xs text-slate-500">{p.unit}</span>
+                    <span className="text-2xs text-slate-500">Koli</span>
                   </div>
 
                   {isCritical ? (

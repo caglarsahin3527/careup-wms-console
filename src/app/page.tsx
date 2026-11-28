@@ -38,7 +38,6 @@ import {
   DEFAULT_SYSTEM_RULES,
   DEFAULT_SHELVES,
   isProductCriticalStock,
-  getCriticalStockInUnits,
   getTotalStockInCartons,
   getProductDisposalDays,
   getServingLabel,
@@ -1244,9 +1243,9 @@ export default function WmsDashboard() {
                                 <span className="text-[11px] text-slate-600">
                                   Mevcut:{' '}
                                   <strong className="text-amber-700">
-                                    {getTotalStockInCartons(cp).toFixed(1).replace(/\.0$/, '')} Koli ({total} {cp.unit})
+                                    {total} Koli
                                   </strong>{' '}
-                                  • Kritik Eşik: {cp.minCriticalStock} Koli ({getCriticalStockInUnits(cp)} {cp.unit})
+                                  • Kritik Eşik: {cp.minCriticalStock} Koli
                                 </span>
                               </div>
                               <button
