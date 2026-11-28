@@ -17,6 +17,8 @@ import {
   Save,
   KeyRound,
   Mail,
+  Image as ImageIcon,
+  Upload,
 } from 'lucide-react';
 import {
   Product,
@@ -26,6 +28,7 @@ import {
   SystemRules,
   UserRole,
 } from '../data/mockData';
+import { uploadProductImage } from '../lib/supabase';
 
 interface AdminPanelProps {
   currentRole: UserRole;
@@ -88,6 +91,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [initialExpiry, setInitialExpiry] = useState('');
   const [initialQty, setInitialQty] = useState<number>(0);
   const [initialShelf, setInitialShelf] = useState('');
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
 
   const activeShelves = shelves.filter((s) => s.isActive);
   const zoneShelves = activeShelves.filter((s) => s.zone === newZone);
@@ -95,6 +100,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   useEffect(() => {
     setInitialShelf(zoneShelves[0]?.code || '');
   }, [newZone, shelves]);
+
+  const handleImageSelect = (file: File | null) => {
+    if (!file) {
+      setImageFile(null);
+      setImagePreview(null);
+      return;
+    }
+    if (!file.type.startsWith('image/')) {
+      showNotice('Lütfen geçerli bir görsel dosyası seçin.');
+      return;
+    }
+    setImageFile(file);
+    const reader = new FileReader();
+    reader.onload = () => {
+      setImagePreview(reader.result as string);
+    };
+    reader.readAsDataURL(file);
+  };
 
   // New Shelf Form State
   const [shelfCode, setShelfCode] = useState('');
@@ -155,7 +178,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     );
   }
 
-  const handleCreateProduct = (e: React.FormEvent) => {
+  const handleCreateProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newSku.trim() || !newBarcode.trim() || !newName.trim()) {
       showNotice('Lütfen SKU, Barkod ve Ürün Adı alanlarını doldurunuz.');
@@ -181,6 +204,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       });
     }
 
+    let finalImageUrl: string | undefined = undefined;
+    if (imageFile) {
+      const uploadRes = await uploadProductImage(imageFile, 'Admin');
+      if (uploadRes.url) {
+        finalImageUrl = uploadRes.url;
+      }
+    }
+
     const created: Product = {
       id: `prod-${Date.now()}`,
       sku: newSku.trim().toUpperCase(),
@@ -194,6 +225,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       minCriticalStock: Number(newMinStock) || 30,
       zone: newZone,
       storageCondition: newStorage,
+      imageUrl: finalImageUrl,
       batches: createdBatches,
     };
 
@@ -206,6 +238,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setInitialLot('');
     setInitialExpiry('');
     setInitialQty(0);
+    setImageFile(null);
+    setImagePreview(null);
   };
 
   const handleCreateShelf = (e: React.FormEvent) => {
@@ -427,6 +461,58 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 />
               </div>
 
+              {/* Ürün Fotoğrafı Yükleme */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                    <ImageIcon className="w-3.5 h-3.5 text-teal-700" />
+                    <span>Ürün Fotoğrafı</span>
+                  </span>
+                  <span className="text-[11px] text-slate-400 font-normal">İsteğe bağlı</span>
+                </div>
+
+                {imagePreview ? (
+                  <div className="rounded-xl border border-teal-200 bg-teal-50/40 p-2.5 flex items-center gap-3">
+                    <img
+                      src={imagePreview}
+                      alt="Ürün önizleme"
+                      className="w-14 h-14 rounded-lg object-cover border border-teal-300 shadow-2xs shrink-0 bg-white"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs font-semibold text-teal-900 truncate">
+                        {imageFile?.name || 'Görsel seçildi'}
+                      </p>
+                      <span className="text-[10px] text-teal-700">
+                        {imageFile ? `${(imageFile.size / 1024).toFixed(1)} KB` : 'Hazır'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleImageSelect(null)}
+                      title="Fotoğrafı Kaldır"
+                      className="p-1.5 rounded-lg bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 border border-slate-200 hover:border-rose-200 transition-colors cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ) : (
+                  <label
+                    htmlFor="admin-pe-image"
+                    className="flex items-center justify-center gap-2 px-3 py-2 rounded-xl border-2 border-dashed border-slate-300 hover:border-teal-500 bg-slate-50 hover:bg-teal-50/40 text-slate-600 hover:text-teal-800 text-xs font-medium transition-all cursor-pointer group"
+                  >
+                    <Upload className="w-4 h-4 text-slate-400 group-hover:text-teal-600" />
+                    <span>Ürün Görseli Yükle</span>
+                    <input
+                      id="admin-pe-image"
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => handleImageSelect(e.target.files?.[0] || null)}
+                      className="hidden"
+                    />
+                  </label>
+                )}
+              </div>
+
               <div className="grid grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Form</label>
@@ -599,24 +685,37 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       key={prod.id}
                       className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                     >
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-xs font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
-                            {prod.sku}
-                          </span>
-                          <span className="font-mono text-xs text-slate-500">
-                            Barkod: {prod.barcode}
-                          </span>
-                          <span className="text-xs text-slate-500">• {prod.category}</span>
+                      <div className="flex items-center gap-3 min-w-0">
+                        {prod.imageUrl ? (
+                          <img
+                            src={prod.imageUrl}
+                            alt={prod.name}
+                            className="w-12 h-12 rounded-lg object-cover border border-slate-200 bg-white shadow-2xs shrink-0"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-lg bg-slate-200/70 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+                            <PackagePlus className="w-5 h-5 text-slate-400" />
+                          </div>
+                        )}
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
+                              {prod.sku}
+                            </span>
+                            <span className="font-mono text-xs text-slate-500">
+                              Barkod: {prod.barcode}
+                            </span>
+                            <span className="text-xs text-slate-500">• {prod.category}</span>
+                          </div>
+                          <h4 className="text-sm font-bold text-slate-900 truncate">{prod.name}</h4>
+                          <p className="text-xs text-slate-500">
+                            Mevcut Toplam Stok:{' '}
+                            <strong className="font-mono text-slate-800">
+                              {totalStock} {prod.unit}
+                            </strong>{' '}
+                            ({prod.batches.length} Parti)
+                          </p>
                         </div>
-                        <h4 className="text-sm font-bold text-slate-900">{prod.name}</h4>
-                        <p className="text-xs text-slate-500">
-                          Mevcut Toplam Stok:{' '}
-                          <strong className="font-mono text-slate-800">
-                            {totalStock} {prod.unit}
-                          </strong>{' '}
-                          ({prod.batches.length} Parti)
-                        </p>
                       </div>
 
                       <div className="flex items-center gap-3 shrink-0">

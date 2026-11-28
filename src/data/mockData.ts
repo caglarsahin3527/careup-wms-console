@@ -20,6 +20,7 @@ export interface Product {
   minCriticalStock: number;
   zone: 'A1' | 'B2' | 'C1' | 'KARANTINA';
   storageCondition: string;
+  imageUrl?: string;
   batches: Batch[];
 }
 

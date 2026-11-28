@@ -80,6 +80,7 @@ CREATE TABLE public.products (
   min_critical_stock INT NOT NULL DEFAULT 30 CHECK (min_critical_stock >= 0),
   zone TEXT NOT NULL CHECK (zone IN ('A1', 'B2', 'C1', 'KARANTINA')),
   storage_condition TEXT NOT NULL,
+  image_url TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -430,10 +431,17 @@ CREATE POLICY "Tum_Roller_Okuma_Products" ON public.products FOR SELECT USING (t
 CREATE POLICY "Tum_Roller_Okuma_Batches" ON public.batches FOR SELECT USING (true);
 CREATE POLICY "Tum_Roller_Okuma_Transactions" ON public.transactions FOR SELECT USING (true);
 
--- 4.2 ADMİN YETKİ POLİTİKALARI (Ürün Kataloğu, Raf, Personel ve Kural Yönetimi)
+-- 4.2 ADMİN & DEPO SORUMLUSU YETKİ POLİTİKALARI (Ürün Kataloğu, Raf, Personel ve Kural Yönetimi)
 CREATE POLICY "Admin_Tam_Yetki_Products" ON public.products
   FOR ALL USING (public.get_current_user_role() = 'Admin')
   WITH CHECK (public.get_current_user_role() = 'Admin');
+
+CREATE POLICY "Sorumlu_Urun_Ekleme_Products" ON public.products
+  FOR INSERT WITH CHECK (public.get_current_user_role() IN ('Depo Sorumlusu', 'Admin'));
+
+CREATE POLICY "Sorumlu_Urun_Guncelleme_Products" ON public.products
+  FOR UPDATE USING (public.get_current_user_role() IN ('Depo Sorumlusu', 'Admin'))
+  WITH CHECK (public.get_current_user_role() IN ('Depo Sorumlusu', 'Admin'));
 
 CREATE POLICY "Admin_Tam_Yetki_Shelves" ON public.shelf_locations
   FOR ALL USING (public.get_current_user_role() = 'Admin')
@@ -490,5 +498,29 @@ VALUES
   ('sh-kar-01',   'KARANTINA-01', 'KARANTINA', 'Karantina Alanı • 1. Bölüm (Miad & Kalite Kontrol)', 'İzolasyon Alanı (<25°C)', true),
   ('sh-kar-02',   'KARANTINA-02', 'KARANTINA', 'Karantina Alanı • 2. Bölüm (Hasarlı & İade İzolasyon)', 'İzolasyon Alanı (<25°C)', true)
 ON CONFLICT (id) DO NOTHING;
+
+-- =============================================================================
+-- 6. SUPABASE STORAGE (ÜRÜN GÖRSELLERİ / FOTOĞRAFLARI)
+-- =============================================================================
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('product-images', 'product-images', true)
+ON CONFLICT (id) DO UPDATE SET public = true;
+
+-- Storage RLS Politikaları
+DROP POLICY IF EXISTS "Urun_Resimleri_Public_Okuma" ON storage.objects;
+CREATE POLICY "Urun_Resimleri_Public_Okuma" ON storage.objects
+  FOR SELECT USING (bucket_id = 'product-images');
+
+DROP POLICY IF EXISTS "Urun_Resimleri_Yukleme" ON storage.objects;
+CREATE POLICY "Urun_Resimleri_Yukleme" ON storage.objects
+  FOR INSERT WITH CHECK (bucket_id = 'product-images');
+
+DROP POLICY IF EXISTS "Urun_Resimleri_Guncelleme" ON storage.objects;
+CREATE POLICY "Urun_Resimleri_Guncelleme" ON storage.objects
+  FOR UPDATE USING (bucket_id = 'product-images');
+
+DROP POLICY IF EXISTS "Urun_Resimleri_Silme" ON storage.objects;
+CREATE POLICY "Urun_Resimleri_Silme" ON storage.objects
+  FOR DELETE USING (bucket_id = 'product-images');
 
 COMMIT;

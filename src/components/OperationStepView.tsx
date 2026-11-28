@@ -16,6 +16,9 @@ import {
   ShieldAlert,
   ShieldCheck,
   AlertCircle,
+  Image as ImageIcon,
+  Maximize2,
+  X,
 } from 'lucide-react';
 import {
   Product,
@@ -127,6 +130,7 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
     message: string;
     canRedirectQuarantine?: boolean;
   } | null>(null);
+  const [isImageModalOpen, setIsImageModalOpen] = useState(false);
 
   const meta = MODE_META[mode];
 
@@ -429,25 +433,59 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
                   </span>
                 </div>
 
-                {/* Product Name & Key Details */}
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs">
-                    <span className="font-mono font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
-                      {selectedProduct.sku}
-                    </span>
-                    <span className="text-slate-500 font-medium">{selectedProduct.category}</span>
-                    <span className="text-slate-300">•</span>
-                    <span className="font-mono text-slate-600 text-[11px] sm:text-xs">
-                      EAN: {selectedProduct.barcode}
-                    </span>
+                {/* Product Photo & Details Banner */}
+                <div className="flex flex-col sm:flex-row gap-4 items-start pt-1">
+                  {/* Photo Container */}
+                  <div className="relative group shrink-0 self-center sm:self-start">
+                    {selectedProduct.imageUrl ? (
+                      <div
+                        onClick={() => setIsImageModalOpen(true)}
+                        className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden border-2 border-teal-200 bg-white shadow-2xs cursor-pointer transition-transform hover:scale-102 flex items-center justify-center p-1"
+                        title="Fotoğrafı büyütmek için tıklayın"
+                      >
+                        <img
+                          src={selectedProduct.imageUrl}
+                          alt={selectedProduct.name}
+                          className="w-full h-full object-contain rounded-xl"
+                        />
+                        <div className="absolute inset-0 bg-slate-900/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center rounded-xl text-white">
+                          <Maximize2 className="w-5 h-5 drop-shadow" />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50 flex flex-col items-center justify-center text-slate-400 p-2 text-center">
+                        <Package className="w-6 h-6 mb-1 text-slate-300" />
+                        <span className="text-[10px] text-slate-400 font-medium">Fotoğraf Yok</span>
+                      </div>
+                    )}
                   </div>
 
-                  <h2 className="text-lg sm:text-xl font-bold text-slate-900 leading-snug">
-                    {selectedProduct.name}
-                  </h2>
-                  <p className="text-xs sm:text-sm text-slate-500">
-                    {selectedProduct.subtitle} — <span className="text-slate-600 font-medium">{selectedProduct.storageCondition}</span>
-                  </p>
+                  {/* Product Name & Key Details */}
+                  <div className="space-y-1.5 flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs">
+                      <span className="font-mono font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
+                        {selectedProduct.sku}
+                      </span>
+                      <span className="text-slate-500 font-medium">{selectedProduct.category}</span>
+                      <span className="text-slate-300">•</span>
+                      <span className="font-mono text-slate-600 text-[11px] sm:text-xs">
+                        EAN: {selectedProduct.barcode}
+                      </span>
+                      {selectedProduct.imageUrl && (
+                        <span className="text-[10px] font-semibold text-teal-700 bg-teal-50 border border-teal-200 px-1.5 py-0.2 rounded inline-flex items-center gap-1">
+                          <ImageIcon className="w-3 h-3" />
+                          Fotoğraflı Ürün
+                        </span>
+                      )}
+                    </div>
+
+                    <h2 className="text-lg sm:text-xl font-bold text-slate-900 leading-snug">
+                      {selectedProduct.name}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-slate-500">
+                      {selectedProduct.subtitle} — <span className="text-slate-600 font-medium">{selectedProduct.storageCondition}</span>
+                    </p>
+                  </div>
                 </div>
 
                 {/* Batches / Lot Breakdown */}
@@ -820,6 +858,56 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Fotoğraf Büyütme (Lightbox) Modalı */}
+      {isImageModalOpen && selectedProduct?.imageUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/80 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setIsImageModalOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl border border-slate-200 p-4 sm:p-5 space-y-4 animate-in fade-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="min-w-0 pr-2">
+                <h3 className="font-bold text-slate-900 text-sm sm:text-base truncate">
+                  {selectedProduct.name}
+                </h3>
+                <p className="text-xs text-slate-500 font-mono">
+                  {selectedProduct.sku} • EAN: {selectedProduct.barcode}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsImageModalOpen(false)}
+                className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-slate-50 rounded-xl p-2 border border-slate-100 flex items-center justify-center max-h-[70vh] overflow-hidden">
+              <img
+                src={selectedProduct.imageUrl}
+                alt={selectedProduct.name}
+                className="max-h-[60vh] max-w-full object-contain rounded-lg"
+              />
+            </div>
+
+            <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
+              <span>{selectedProduct.category} • {selectedProduct.form}</span>
+              <button
+                type="button"
+                onClick={() => setIsImageModalOpen(false)}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-medium hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                Kapat
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

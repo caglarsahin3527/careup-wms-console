@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Search, Scan, AlertCircle, CheckCircle2, ChevronRight, X, Sparkles, Filter } from 'lucide-react';
+import { Search, Scan, AlertCircle, CheckCircle2, ChevronRight, X, Sparkles, Filter, Package } from 'lucide-react';
 import { Product } from '../data/mockData';
 
 interface ProductCatalogProps {
@@ -110,36 +110,46 @@ export const ProductCatalog: React.FC<ProductCatalogProps> = ({
               <div
                 key={p.id}
                 onClick={() => onSelectProduct(p)}
-                className={`p-3 cursor-pointer transition-colors flex items-center justify-between text-left ${
+                className={`p-3 cursor-pointer transition-colors flex items-center justify-between text-left gap-2.5 ${
                   isSelected
                     ? 'bg-emerald-50/50 border-l-[3px] border-emerald-600'
                     : 'hover:bg-slate-50/80 border-l-[3px] border-transparent'
                 }`}
               >
-                <div className="space-y-1 flex-1 pr-3">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-2xs font-bold text-slate-600 bg-slate-100 px-1 py-0.2 rounded border border-slate-200">
-                      {p.sku}
-                    </span>
-                    <span className="text-2xs text-slate-500 font-medium">{p.form}</span>
-                    <span className="text-2xs font-mono text-slate-400">GTIN: {p.barcode}</span>
-                  </div>
+                <div className="flex items-center gap-2.5 flex-1 min-w-0 pr-2">
+                  {p.imageUrl ? (
+                    <img
+                      src={p.imageUrl}
+                      alt={p.name}
+                      className="w-10 h-10 rounded-lg object-cover border border-slate-200 bg-white shrink-0 shadow-2xs"
+                    />
+                  ) : (
+                    <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+                      <Package className="w-4 h-4 text-slate-300" />
+                    </div>
+                  )}
 
-                  <h3 className="text-xs font-semibold text-slate-900 leading-snug">{p.name}</h3>
-                  <p className="text-2xs text-slate-500 line-clamp-1">{p.subtitle}</p>
+                  <div className="space-y-0.5 flex-1 min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-2xs font-bold text-slate-600 bg-slate-100 px-1 py-0.2 rounded border border-slate-200">
+                        {p.sku}
+                      </span>
+                      <span className="text-2xs text-slate-500 font-medium">{p.form}</span>
+                      <span className="text-2xs font-mono text-slate-400 truncate">EAN: {p.barcode}</span>
+                    </div>
 
-                  <div className="flex items-center gap-3 pt-0.5 text-2xs text-slate-500 font-mono">
-                    <span>
-                      Ambar: <strong className="text-slate-800">{p.zone}</strong>
-                    </span>
-                    <span>•</span>
-                    <span>
-                      Partiler: <strong className="text-slate-800">{p.batches.length} Lot</strong>
-                    </span>
-                    <span>•</span>
-                    <span>
-                      Koli İçi: <strong className="text-slate-800">{p.unitsPerCarton}</strong>
-                    </span>
+                    <h3 className="text-xs font-semibold text-slate-900 leading-snug truncate">{p.name}</h3>
+                    <p className="text-2xs text-slate-500 line-clamp-1">{p.subtitle}</p>
+
+                    <div className="flex items-center gap-2 pt-0.5 text-2xs text-slate-500 font-mono">
+                      <span>
+                        Ambar: <strong className="text-slate-800">{p.zone}</strong>
+                      </span>
+                      <span>•</span>
+                      <span>
+                        {p.batches.length} Lot
+                      </span>
+                    </div>
                   </div>
                 </div>
 

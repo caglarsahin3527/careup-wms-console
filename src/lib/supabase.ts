@@ -84,6 +84,7 @@ export async function fetchAllWarehouseData() {
     minCriticalStock: p.min_critical_stock,
     zone: p.zone,
     storageCondition: p.storage_condition,
+    imageUrl: p.image_url || undefined,
     batches: batchesByProduct[p.id] || [],
   }));
 
@@ -191,4 +192,56 @@ export async function adminDeleteStaff(warehouseUserId: string) {
   if (error) throw error;
   return data;
 }
+
+/**
+ * Ürün fotoğrafını Supabase Storage 'product-images' bucket'ına yükler.
+ * Storage bucket henüz oluşturulmamışsa veya erişim kısıtlıysa Data URL (base64) yedeği döner.
+ */
+export async function uploadProductImage(file: File, role: UserRole = 'Depo Sorumlusu'): Promise<{ url: string; isStorage: boolean; error?: string }> {
+  const client = getSupabaseClient(role);
+  const fileExt = file.name.split('.').pop() || 'jpg';
+  const cleanExt = fileExt.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const fileName = `prod_${Date.now()}_${Math.random().toString(36).substring(2, 7)}.${cleanExt}`;
+  const filePath = `products/${fileName}`;
+
+  try {
+    const { data, error } = await client.storage
+      .from('product-images')
+      .upload(filePath, file, {
+        cacheControl: '3600',
+        upsert: true,
+        contentType: file.type || 'image/jpeg',
+      });
+
+    if (!error && data?.path) {
+      const { data: publicData } = client.storage
+        .from('product-images')
+        .getPublicUrl(data.path);
+
+      if (publicData?.publicUrl) {
+        return { url: publicData.publicUrl, isStorage: true };
+      }
+    }
+
+    if (error) {
+      console.warn('Supabase storage upload error, fallback to Data URL:', error.message);
+    }
+  } catch (err: any) {
+    console.warn('Supabase storage exception, fallback to Data URL:', err?.message);
+  }
+
+  // Fallback: Local Base64 Data URL
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      resolve({ url: reader.result as string, isStorage: false });
+    };
+    reader.onerror = () => {
+      resolve({ url: '', isStorage: false, error: 'Fotoğraf okunamadı.' });
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+
 

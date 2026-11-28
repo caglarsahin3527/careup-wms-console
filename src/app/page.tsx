@@ -536,6 +536,7 @@ export default function WmsDashboard() {
         min_critical_stock: newProduct.minCriticalStock,
         zone: newProduct.zone,
         storage_condition: newProduct.storageCondition,
+        image_url: newProduct.imageUrl || null,
       })
       .then(({ error }) => {
         if (error) {
@@ -591,6 +592,7 @@ export default function WmsDashboard() {
       min_critical_stock: newProduct.minCriticalStock,
       zone: newProduct.zone,
       storage_condition: newProduct.storageCondition,
+      image_url: newProduct.imageUrl || null,
     });
 
     if (productError) {

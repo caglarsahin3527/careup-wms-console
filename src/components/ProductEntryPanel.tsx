@@ -13,9 +13,14 @@ import {
   Loader2,
   Camera,
   XCircle,
+  Image as ImageIcon,
+  Upload,
+  Trash2,
+  Package,
 } from 'lucide-react';
 import { Product, Batch, ShelfLocation, UserRole } from '../data/mockData';
 import { CameraBarcodeScanner } from './CameraBarcodeScanner';
+import { uploadProductImage } from '../lib/supabase';
 
 interface ProductEntryPanelProps {
   currentRole: UserRole;
@@ -59,6 +64,8 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
   const [initialExpiry, setInitialExpiry] = useState('');
   const [initialQty, setInitialQty] = useState<number>(0);
   const [initialShelf, setInitialShelf] = useState('');
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
 
   const activeShelves = shelves.filter((s) => s.isActive);
   const zoneShelves = activeShelves.filter((s) => s.zone === newZone);
@@ -67,6 +74,28 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
   useEffect(() => {
     setInitialShelf(zoneShelves[0]?.code || '');
   }, [newZone, shelves]);
+
+  const handleImageSelect = (file: File | null) => {
+    if (!file) {
+      setImageFile(null);
+      setImagePreview(null);
+      return;
+    }
+    if (!file.type.startsWith('image/')) {
+      showFeedback('error', 'Lütfen geçerli bir görsel dosyası seçin (PNG, JPG, WEBP vb.).');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      showFeedback('error', 'Seçilen görsel 5 MB\'dan küçük olmalıdır.');
+      return;
+    }
+    setImageFile(file);
+    const reader = new FileReader();
+    reader.onload = () => {
+      setImagePreview(reader.result as string);
+    };
+    reader.readAsDataURL(file);
+  };
 
   const showFeedback = (type: 'success' | 'error', msg: string) => {
     setFeedback({ type, msg });
@@ -181,24 +210,33 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
       });
     }
 
-    const created: Product = {
-      id: `prod-${Date.now()}`,
-      sku,
-      barcode,
-      name,
-      subtitle: newSubtitle.trim() || `${newForm} Takviye Edici Gıda`,
-      form: newForm,
-      unit: newUnit,
-      unitsPerCarton: Number(newUnitsPerCarton) > 0 ? Number(newUnitsPerCarton) : 24,
-      category: newCategory,
-      minCriticalStock: Number(newMinStock) >= 0 ? Number(newMinStock) : 30,
-      zone: newZone,
-      storageCondition: newStorage.trim() || 'Oda Sıcaklığı (<25°C)',
-      batches: createdBatches,
-    };
-
     setIsSubmitting(true);
     try {
+      let finalImageUrl: string | undefined = undefined;
+      if (imageFile) {
+        const uploadRes = await uploadProductImage(imageFile, currentRole);
+        if (uploadRes.url) {
+          finalImageUrl = uploadRes.url;
+        }
+      }
+
+      const created: Product = {
+        id: `prod-${Date.now()}`,
+        sku,
+        barcode,
+        name,
+        subtitle: newSubtitle.trim() || `${newForm} Takviye Edici Gıda`,
+        form: newForm,
+        unit: newUnit,
+        unitsPerCarton: Number(newUnitsPerCarton) > 0 ? Number(newUnitsPerCarton) : 24,
+        category: newCategory,
+        minCriticalStock: Number(newMinStock) >= 0 ? Number(newMinStock) : 30,
+        zone: newZone,
+        storageCondition: newStorage.trim() || 'Oda Sıcaklığı (<25°C)',
+        imageUrl: finalImageUrl,
+        batches: createdBatches,
+      };
+
       const res = await onCreateProduct(created);
       if (!res.success) {
         showFeedback('error', res.error || 'Ürün kartı veritabanına kaydedilemedi.');
@@ -216,6 +254,8 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
       setInitialLot('');
       setInitialExpiry('');
       setInitialQty(0);
+      setImageFile(null);
+      setImagePreview(null);
     } finally {
       setIsSubmitting(false);
     }
@@ -417,6 +457,79 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
                 placeholder="Örn: Bağışıklık Desteği • 60 Tablet"
                 className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-teal-600"
               />
+            </div>
+
+            {/* Ürün Fotoğrafı Yükleme */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                  <ImageIcon className="w-3.5 h-3.5 text-teal-700" />
+                  <span>Ürün Fotoğrafı (İlk Giriş Görseli)</span>
+                </span>
+                <span className="text-[11px] text-slate-400 font-normal">İsteğe bağlı (JPG, PNG, WEBP)</span>
+              </div>
+
+              {imagePreview ? (
+                <div className="relative rounded-xl border border-teal-200 bg-teal-50/40 p-2.5 flex items-center gap-3">
+                  <img
+                    src={imagePreview}
+                    alt="Ürün önizleme"
+                    className="w-16 h-16 rounded-lg object-cover border border-teal-300 shadow-2xs shrink-0 bg-white"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs font-semibold text-teal-900 truncate">
+                      {imageFile?.name || 'Görsel seçildi'}
+                    </p>
+                    <p className="text-[11px] text-teal-700">
+                      {imageFile ? `${(imageFile.size / 1024).toFixed(1)} KB` : 'Önizleme hazır'}
+                    </p>
+                    <span className="inline-block mt-1 text-[10px] bg-teal-100 text-teal-800 font-medium px-1.5 py-0.2 rounded border border-teal-200">
+                      Sorgulamalarda ürün kartında görünecektir
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleImageSelect(null)}
+                    title="Fotoğrafı Kaldır"
+                    className="p-1.5 rounded-lg bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 border border-slate-200 hover:border-rose-200 transition-colors cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <label
+                    htmlFor="pe-image"
+                    className="flex-1 flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border-2 border-dashed border-slate-300 hover:border-teal-500 bg-slate-50 hover:bg-teal-50/40 text-slate-600 hover:text-teal-800 text-xs font-medium transition-all cursor-pointer group"
+                  >
+                    <Upload className="w-4 h-4 text-slate-400 group-hover:text-teal-600" />
+                    <span>Dosyadan Fotoğraf Seç</span>
+                    <input
+                      id="pe-image"
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => handleImageSelect(e.target.files?.[0] || null)}
+                      className="hidden"
+                    />
+                  </label>
+                  <label
+                    htmlFor="pe-image-camera"
+                    title="Kamera ile Ürün Fotoğrafı Çek"
+                    className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-300 hover:border-teal-500 bg-slate-50 hover:bg-teal-50/40 text-slate-700 hover:text-teal-800 text-xs font-medium transition-all cursor-pointer shrink-0"
+                  >
+                    <Camera className="w-4 h-4 text-teal-700" />
+                    <span className="hidden sm:inline">Kamera</span>
+                    <input
+                      id="pe-image-camera"
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={(e) => handleImageSelect(e.target.files?.[0] || null)}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -630,20 +743,33 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
                 return (
                   <div
                     key={prod.id}
-                    className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-xs font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
-                          {prod.sku}
-                        </span>
-                        <span className="font-mono text-xs text-slate-500">Barkod: {prod.barcode}</span>
-                        <span className="text-xs text-slate-500">• {prod.category}</span>
+                    <div className="flex items-start sm:items-center gap-3 min-w-0">
+                      {prod.imageUrl ? (
+                        <img
+                          src={prod.imageUrl}
+                          alt={prod.name}
+                          className="w-12 h-12 rounded-lg object-cover border border-slate-200 bg-white shadow-2xs shrink-0"
+                        />
+                      ) : (
+                        <div className="w-12 h-12 rounded-lg bg-slate-200/70 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+                          <Package className="w-5 h-5" />
+                        </div>
+                      )}
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
+                            {prod.sku}
+                          </span>
+                          <span className="font-mono text-xs text-slate-500">Barkod: {prod.barcode}</span>
+                          <span className="text-xs text-slate-500">• {prod.category}</span>
+                        </div>
+                        <h4 className="text-sm font-bold text-slate-900 truncate">{prod.name}</h4>
+                        <p className="text-xs text-slate-500 truncate">
+                          {prod.form} • Ambar {prod.zone} • Kritik Eşik: {prod.minCriticalStock} {prod.unit}
+                        </p>
                       </div>
-                      <h4 className="text-sm font-bold text-slate-900">{prod.name}</h4>
-                      <p className="text-xs text-slate-500">
-                        {prod.form} • Ambar {prod.zone} • Kritik Eşik: {prod.minCriticalStock} {prod.unit}
-                      </p>
                     </div>
                     <div className="text-left sm:text-right shrink-0">
                       <strong className="font-mono text-sm text-slate-900 tabular-nums">
