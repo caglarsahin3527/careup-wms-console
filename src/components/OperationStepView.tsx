@@ -104,10 +104,17 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
   onExecuteTransaction,
 }) => {
   const activeShelves = shelves.filter((s) => s.isActive);
+  const availableShelves = selectedProduct
+    ? mode === 'TRANSFER'
+      ? activeShelves.filter(
+          (s) => s.zone === selectedProduct.zone || s.zone === 'KARANTINA'
+        )
+      : activeShelves.filter((s) => s.zone === selectedProduct.zone)
+    : activeShelves;
   const [selectedLot, setSelectedLot] = useState<string>('');
   const [amount, setAmount] = useState<number>(1);
   const [targetShelf, setTargetShelf] = useState<string>(
-    activeShelves[0]?.code || ''
+    availableShelves[0]?.code || ''
   );
   const [entryLotNumber, setEntryLotNumber] = useState<string>('');
   const [entryExpiryDate, setEntryExpiryDate] = useState<string>('');
@@ -123,12 +130,17 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
 
   const meta = MODE_META[mode];
 
-  // Auto-sync targetShelf when shelves are loaded
+  // Auto-sync targetShelf when product, mode or shelves change
   useEffect(() => {
-    if (!targetShelf && activeShelves.length > 0) {
-      setTargetShelf(activeShelves[0].code);
+    if (
+      availableShelves.length > 0 &&
+      !availableShelves.some((s) => s.code === targetShelf)
+    ) {
+      setTargetShelf(availableShelves[0].code);
+    } else if (availableShelves.length === 0 && targetShelf) {
+      setTargetShelf('');
     }
-  }, [activeShelves, targetShelf]);
+  }, [selectedProduct?.id, selectedProduct?.zone, mode, shelves]);
 
   // Auto-select earliest expiring batch (FEFO) when product changes
   useEffect(() => {
@@ -743,10 +755,14 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
                             onChange={(e) => setTargetShelf(e.target.value)}
                             className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-base sm:text-sm text-slate-900 font-mono focus:outline-none focus:border-teal-600 focus:bg-white"
                           >
-                            {activeShelves.length === 0 ? (
-                              <option value="">Önce Admin Panelinden Raf Ekleyin</option>
+                            {availableShelves.length === 0 ? (
+                              <option value="">
+                                {selectedProduct
+                                  ? `${selectedProduct.zone} bölgesinde tanımlı raf yok`
+                                  : 'Önce Admin Panelinden Raf Ekleyin'}
+                              </option>
                             ) : (
-                              activeShelves.map((s) => (
+                              availableShelves.map((s) => (
                                 <option key={s.id} value={s.code}>
                                   {s.code} ({s.label})
                                 </option>

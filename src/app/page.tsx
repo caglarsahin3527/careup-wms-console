@@ -36,6 +36,7 @@ import {
   SystemRules,
   UserRole,
   DEFAULT_SYSTEM_RULES,
+  DEFAULT_SHELVES,
 } from '@/data/mockData';
 import {
   getSupabaseClient,
@@ -96,8 +97,32 @@ export default function WmsDashboard() {
       try {
         const remote = await fetchAllWarehouseData();
         if (isMounted) {
+          let resolvedShelves = remote.shelves;
+          if (resolvedShelves.length === 0) {
+            try {
+              const sb = getSupabaseClient('Admin');
+              const { error: seedErr } = await sb.from('shelf_locations').upsert(
+                DEFAULT_SHELVES.map((s) => ({
+                  id: s.id,
+                  code: s.code,
+                  zone: s.zone,
+                  label: s.label,
+                  temperature_rule: s.temperatureRule,
+                  is_active: s.isActive,
+                })),
+                { onConflict: 'id', ignoreDuplicates: true }
+              );
+              if (!seedErr) {
+                resolvedShelves = DEFAULT_SHELVES;
+              }
+            } catch (seedCatchErr) {
+              console.warn('Varsayilan raflar otomatik tanimlanirken hata:', seedCatchErr);
+              resolvedShelves = DEFAULT_SHELVES;
+            }
+          }
+
           setUsers(remote.users);
-          setShelves(remote.shelves);
+          setShelves(resolvedShelves);
           setProducts(remote.products);
           setSelectedProduct(remote.products.length > 0 ? remote.products[0] : null);
           setTransactions(remote.transactions);
@@ -137,7 +162,12 @@ export default function WmsDashboard() {
           if (parsedP.length > 0) setSelectedProduct(parsedP[0]);
         }
         if (savedTransactions) setTransactions(JSON.parse(savedTransactions));
-        if (savedShelves) setShelves(JSON.parse(savedShelves));
+        if (savedShelves) {
+          const parsedS = JSON.parse(savedShelves);
+          setShelves(parsedS.length > 0 ? parsedS : DEFAULT_SHELVES);
+        } else {
+          setShelves(DEFAULT_SHELVES);
+        }
         if (savedUsers) setUsers(JSON.parse(savedUsers));
         if (savedRules) setSystemRules(JSON.parse(savedRules));
       } catch (e) {

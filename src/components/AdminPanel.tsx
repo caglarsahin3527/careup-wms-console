@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Settings,
   PackagePlus,
@@ -89,6 +89,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [initialQty, setInitialQty] = useState<number>(0);
   const [initialShelf, setInitialShelf] = useState('');
 
+  const activeShelves = shelves.filter((s) => s.isActive);
+  const zoneShelves = activeShelves.filter((s) => s.zone === newZone);
+
+  useEffect(() => {
+    setInitialShelf(zoneShelves[0]?.code || '');
+  }, [newZone, shelves]);
+
   // New Shelf Form State
   const [shelfCode, setShelfCode] = useState('');
   const [shelfZone, setShelfZone] = useState<ShelfLocation['zone']>('A1');
@@ -157,7 +164,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     const createdBatches: Batch[] = [];
     if (initialLot.trim() && initialExpiry && initialQty > 0) {
-      const selectedShelf = initialShelf.trim() || (shelves[0]?.code || 'RAF-A1-01');
+      const selectedShelf = zoneShelves.some((s) => s.code === initialShelf)
+        ? initialShelf
+        : zoneShelves[0]?.code || '';
+      if (!selectedShelf) {
+        showNotice(`${newZone} ambar bölgesi için tanımlı aktif raf bulunamadı.`);
+        return;
+      }
       createdBatches.push({
         batchId: `b-${Date.now()}`,
         lotNumber: initialLot.trim().toUpperCase(),
@@ -521,11 +534,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       onChange={(e) => setInitialShelf(e.target.value)}
                       className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-300 text-xs font-mono text-slate-900"
                     >
-                      {shelves.map((s) => (
-                        <option key={s.id} value={s.code}>
-                          {s.code}
-                        </option>
-                      ))}
+                      {zoneShelves.length === 0 ? (
+                        <option value="">{newZone} bölgesinde tanımlı raf yok</option>
+                      ) : (
+                        zoneShelves.map((s) => (
+                          <option key={s.id} value={s.code}>
+                            {s.code}
+                          </option>
+                        ))
+                      )}
                     </select>
                   </div>
                   <div>

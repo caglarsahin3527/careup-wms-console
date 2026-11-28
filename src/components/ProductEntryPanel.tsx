@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   PackagePlus,
   ArrowLeft,
@@ -61,6 +61,12 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
   const [initialShelf, setInitialShelf] = useState('');
 
   const activeShelves = shelves.filter((s) => s.isActive);
+  const zoneShelves = activeShelves.filter((s) => s.zone === newZone);
+
+  // Seçilen ambar bölgesi değiştiğinde başlangıç rafını yalnızca o bölgenin ilk aktif rafına otomatik ata
+  useEffect(() => {
+    setInitialShelf(zoneShelves[0]?.code || '');
+  }, [newZone, shelves]);
 
   const showFeedback = (type: 'success' | 'error', msg: string) => {
     setFeedback({ type, msg });
@@ -155,9 +161,14 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
 
     const createdBatches: Batch[] = [];
     if (hasFullBatch) {
-      const selectedShelf = initialShelf.trim() || activeShelves[0]?.code || '';
+      const selectedShelf = zoneShelves.some((s) => s.code === initialShelf)
+        ? initialShelf
+        : zoneShelves[0]?.code || '';
       if (!selectedShelf) {
-        showFeedback('error', 'Açılış partisi için tanımlı aktif bir raf bulunamadı. Lütfen Admin\'den raf tanımlamasını isteyin.');
+        showFeedback(
+          'error',
+          `${newZone} ambar bölgesi için tanımlı aktif bir raf bulunamadı. Lütfen Admin'den bu bölgeye raf tanımlamasını isteyin.`
+        );
         return;
       }
       createdBatches.push({
@@ -544,10 +555,10 @@ export const ProductEntryPanel: React.FC<ProductEntryPanelProps> = ({
                     onChange={(e) => setInitialShelf(e.target.value)}
                     className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-300 text-xs font-mono text-slate-900"
                   >
-                    {activeShelves.length === 0 ? (
-                      <option value="">Tanımlı raf yok</option>
+                    {zoneShelves.length === 0 ? (
+                      <option value="">{newZone} bölgesinde tanımlı raf yok</option>
                     ) : (
-                      activeShelves.map((s) => (
+                      zoneShelves.map((s) => (
                         <option key={s.id} value={s.code}>
                           {s.code}
                         </option>

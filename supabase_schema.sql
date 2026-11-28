@@ -472,4 +472,23 @@ CREATE POLICY "Sorumlu_Ve_Admin_Geri_Alma_Update" ON public.transactions
   FOR UPDATE USING (public.get_current_user_role() IN ('Depo Sorumlusu', 'Admin'))
   WITH CHECK (public.get_current_user_role() IN ('Depo Sorumlusu', 'Admin'));
 
+-- =============================================================================
+-- 5. VARSAYILAN AMBAR & RAF KONUMLARI (A1, B2, C1, KARANTINA)
+-- =============================================================================
+INSERT INTO public.shelf_locations (id, code, zone, label, temperature_rule, is_active)
+VALUES
+  ('sh-a1-01-01', 'RAF-A1-01-01', 'A1', 'A1 Koridor • 1. Raf • 1. Göz (Ana Stok)', 'Oda Sıcaklığı (<25°C)', true),
+  ('sh-a1-01-02', 'RAF-A1-01-02', 'A1', 'A1 Koridor • 1. Raf • 2. Göz (Ana Stok)', 'Oda Sıcaklığı (<25°C)', true),
+  ('sh-a1-02-01', 'RAF-A1-02-01', 'A1', 'A1 Koridor • 2. Raf • 1. Göz (Katı Dozaj Alanı)', 'Oda Sıcaklığı (<25°C)', true),
+  ('sh-a1-02-02', 'RAF-A1-02-02', 'A1', 'A1 Koridor • 2. Raf • 2. Göz (Yedek Stok)', 'Oda Sıcaklığı (<25°C)', true),
+  ('sh-b2-01-01', 'RAF-B2-01-01', 'B2', 'B2 Serin Depo • 1. Raf • 1. Göz (Omega & Softjel)', 'Serin Depo (15-22°C)', true),
+  ('sh-b2-01-02', 'RAF-B2-01-02', 'B2', 'B2 Serin Depo • 1. Raf • 2. Göz (Sıvı & Damla)', 'Serin Depo (15-22°C)', true),
+  ('sh-b2-02-01', 'RAF-B2-02-01', 'B2', 'B2 Serin Depo • 2. Raf • 1. Göz (Isıya Duyarlı)', 'Serin Depo (15-22°C)', true),
+  ('sh-c1-01-01', 'RAF-C1-01-01', 'C1', 'C1 Pastil Alanı • 1. Raf • 1. Göz (Pastil & Bitkisel)', 'Kuru Depo (<25°C, <%60 Nem)', true),
+  ('sh-c1-01-02', 'RAF-C1-01-02', 'C1', 'C1 Pastil Alanı • 1. Raf • 2. Göz (Bağışıklık Serisi)', 'Kuru Depo (<25°C, <%60 Nem)', true),
+  ('sh-c1-02-01', 'RAF-C1-02-01', 'C1', 'C1 Pastil Alanı • 2. Raf • 1. Göz (Hızlı Tüketim)', 'Kuru Depo (<25°C, <%60 Nem)', true),
+  ('sh-kar-01',   'KARANTINA-01', 'KARANTINA', 'Karantina Alanı • 1. Bölüm (Miad & Kalite Kontrol)', 'İzolasyon Alanı (<25°C)', true),
+  ('sh-kar-02',   'KARANTINA-02', 'KARANTINA', 'Karantina Alanı • 2. Bölüm (Hasarlı & İade İzolasyon)', 'İzolasyon Alanı (<25°C)', true)
+ON CONFLICT (id) DO NOTHING;
+
 COMMIT;
