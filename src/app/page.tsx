@@ -51,6 +51,7 @@ import {
   adminCreateStaffAccount,
   adminResetStaffPassword,
   adminDeleteStaff,
+  fetchOperationRequests,
   insertOperationRequest,
   updateOperationRequestStatus,
 } from '@/lib/supabase';
@@ -189,6 +190,7 @@ export default function WmsDashboard() {
 
   // Proje içi geri / Ana Ekran butonları ile tarayıcı geri butonunu entegre çalıştırma
   const handleGoHome = () => {
+    setSelectedProduct(null);
     if (activeScreen === 'HOME') return;
 
     if (typeof window !== 'undefined') {
@@ -357,7 +359,7 @@ export default function WmsDashboard() {
           setUsers(remote.users);
           setShelves(resolvedShelves);
           setProducts(remote.products);
-          setSelectedProduct(remote.products.length > 0 ? remote.products[0] : null);
+          setSelectedProduct((prev) => (prev ? remote.products.find((p) => p.id === prev.id) || null : null));
           setTransactions(remote.transactions);
           if (remote.systemRules) setSystemRules(remote.systemRules);
           if (remote.operationRequests !== null) {
@@ -407,7 +409,7 @@ export default function WmsDashboard() {
         if (savedProducts) {
           const parsedP = JSON.parse(savedProducts);
           setProducts(parsedP);
-          if (parsedP.length > 0) setSelectedProduct(parsedP[0]);
+          setSelectedProduct((prev) => (prev ? parsedP.find((p: Product) => p.id === prev.id) || null : null));
         }
         if (savedTransactions) setTransactions(JSON.parse(savedTransactions));
         if (savedShelves) {
@@ -431,6 +433,35 @@ export default function WmsDashboard() {
       isMounted = false;
     };
   }, []);
+
+  // Canlı Onay Talebi & Ürün Kilidi Senkronizasyonu:
+  // Farklı cihaz/tarayıcıda oturum açmış Depo Sorumlusu ve Depo Çalışanlarının
+  // yeni talepleri ve ürün kilitlerini otomatik görmesi için periyodik + odak senkronizasyonu.
+  useEffect(() => {
+    if (!currentUser || !isOnline) return;
+    let isCancelled = false;
+
+    const syncRequests = async () => {
+      const latest = await fetchOperationRequests(currentRole);
+      if (!isCancelled && latest !== null) {
+        persistOperationRequests(latest);
+      }
+    };
+
+    syncRequests();
+
+    const intervalId = window.setInterval(syncRequests, 10000);
+    const handleFocus = () => {
+      syncRequests();
+    };
+    window.addEventListener('focus', handleFocus);
+
+    return () => {
+      isCancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [currentUser?.id, currentRole, isOnline, activeScreen]);
 
   const handleLogout = async () => {
     setCurrentUser(null);
@@ -508,7 +539,7 @@ export default function WmsDashboard() {
       setUsers(remote.users);
       setShelves(remote.shelves);
       setProducts(remote.products);
-      setSelectedProduct(remote.products.length > 0 ? remote.products[0] : null);
+      setSelectedProduct((prev) => (prev ? remote.products.find((p) => p.id === prev.id) || null : null));
       setTransactions(remote.transactions);
       if (remote.systemRules) setSystemRules(remote.systemRules);
       if (remote.operationRequests !== null) {
@@ -838,7 +869,13 @@ export default function WmsDashboard() {
       persistOperationRequests(nextRequests);
 
       if (isOnline) {
-        insertOperationRequest(newRequest, currentRole);
+        insertOperationRequest(newRequest, currentRole).then((res) => {
+          if (!res.success && res.error) {
+            setNetworkNotice(
+              `Onay talebi veritabanına yazılırken hata oluştu: ${res.error}`
+            );
+          }
+        });
       }
 
       return {
@@ -1114,6 +1151,44 @@ export default function WmsDashboard() {
     };
 
     persistData(updatedProducts, [reversalLog, ...updatedTransactions]);
+
+    // Eğer geri alınan hareket bir personel onay talebinden (REQ-...) kaynaklandıysa,
+    // talebi tekrar Depo Sorumlusunun değerlendirebilmesi için BEKLEMEDE durumuna döndür.
+    const reqMatch = targetTrx.note.match(/\[Talep #(REQ-[A-Z0-9-]+)\b/i);
+    if (reqMatch) {
+      const linkedReqId = reqMatch[1];
+      const linkedReq = operationRequests.find((r) => r.id === linkedReqId);
+      if (linkedReq && linkedReq.status === 'ONAYLANDI') {
+        const reopenNote = `Ters kayıt (${reversalLog.id}) ile geri alındı ve tekrar değerlendirmeye açıldı.${
+          customNote ? ` Gerekçe: ${customNote}` : ''
+        }`;
+        const nextRequests = operationRequests.map((r) =>
+          r.id === linkedReqId
+            ? {
+                ...r,
+                status: 'BEKLEMEDE' as const,
+                reviewedById: undefined,
+                reviewedByName: undefined,
+                reviewedByRole: undefined,
+                reviewedAt: undefined,
+                reviewNote: reopenNote,
+              }
+            : r
+        );
+        persistOperationRequests(nextRequests);
+
+        if (isOnline) {
+          updateOperationRequestStatus(
+            linkedReqId,
+            {
+              status: 'BEKLEMEDE',
+              reviewNote: reopenNote,
+            },
+            currentRole
+          );
+        }
+      }
+    }
 
     if (selectedProduct) {
       const refreshed = updatedProducts.find((p) => p.id === selectedProduct.id) || null;
@@ -1585,7 +1660,10 @@ export default function WmsDashboard() {
         badge: 'Operasyonel Sorgu',
         iconTheme: 'text-teal-700 bg-teal-50 border-teal-200',
         hoverBorder: 'hover:border-teal-500',
-        onClick: () => navigateToScreen('SORGULAMA'),
+        onClick: () => {
+          setSelectedProduct(null);
+          navigateToScreen('SORGULAMA');
+        },
       },
       {
         id: 'STOK_GİRİŞİ' as ScreenState,
@@ -1596,7 +1674,10 @@ export default function WmsDashboard() {
         badge: 'Mal Kabul Operasyonu',
         iconTheme: 'text-blue-700 bg-blue-50 border-blue-200',
         hoverBorder: 'hover:border-blue-500',
-        onClick: () => navigateToScreen('STOK_GİRİŞİ'),
+        onClick: () => {
+          setSelectedProduct(null);
+          navigateToScreen('STOK_GİRİŞİ');
+        },
       },
       {
         id: 'STOK_ÇIKIŞI' as ScreenState,
@@ -1607,7 +1688,10 @@ export default function WmsDashboard() {
         badge: 'FEFO Öncelikli',
         iconTheme: 'text-emerald-700 bg-emerald-50 border-emerald-200',
         hoverBorder: 'hover:border-emerald-500',
-        onClick: () => navigateToScreen('STOK_ÇIKIŞI'),
+        onClick: () => {
+          setSelectedProduct(null);
+          navigateToScreen('STOK_ÇIKIŞI');
+        },
       },
       {
         id: 'TRANSFER' as ScreenState,
@@ -1618,7 +1702,10 @@ export default function WmsDashboard() {
         badge: 'İç Lojistik & Karantina',
         iconTheme: 'text-indigo-700 bg-indigo-50 border-indigo-200',
         hoverBorder: 'hover:border-indigo-500',
-        onClick: () => navigateToScreen('TRANSFER'),
+        onClick: () => {
+          setSelectedProduct(null);
+          navigateToScreen('TRANSFER');
+        },
       },
     ];
 
@@ -1705,7 +1792,10 @@ export default function WmsDashboard() {
           badge: 'Sorumlu Yetkili',
           iconTheme: 'text-amber-700 bg-amber-50 border-amber-200',
           hoverBorder: 'hover:border-amber-500',
-          onClick: () => navigateToScreen('SAYIM_DÜZELTME'),
+          onClick: () => {
+            setSelectedProduct(null);
+            navigateToScreen('SAYIM_DÜZELTME');
+          },
         },
         {
           id: 'AUDIT_LOG' as ScreenState,
@@ -1751,7 +1841,10 @@ export default function WmsDashboard() {
         badge: 'Yönetici Yetkili',
         iconTheme: 'text-amber-700 bg-amber-50 border-amber-200',
         hoverBorder: 'hover:border-amber-500',
-        onClick: () => navigateToScreen('SAYIM_DÜZELTME'),
+        onClick: () => {
+          setSelectedProduct(null);
+          navigateToScreen('SAYIM_DÜZELTME');
+        },
       },
       {
         id: 'AUDIT_LOG' as ScreenState,
@@ -2276,7 +2369,10 @@ export default function WmsDashboard() {
 
         <button
           type="button"
-          onClick={() => navigateToScreen('SORGULAMA')}
+          onClick={() => {
+            setSelectedProduct(null);
+            navigateToScreen('SORGULAMA');
+          }}
           className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
             activeScreen === 'SORGULAMA'
               ? 'text-teal-700 font-bold bg-teal-50'
@@ -2289,7 +2385,10 @@ export default function WmsDashboard() {
 
         <button
           type="button"
-          onClick={() => navigateToScreen('STOK_GİRİŞİ')}
+          onClick={() => {
+            setSelectedProduct(null);
+            navigateToScreen('STOK_GİRİŞİ');
+          }}
           className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
             activeScreen === 'STOK_GİRİŞİ'
               ? 'text-blue-700 font-bold bg-blue-50'
@@ -2302,7 +2401,10 @@ export default function WmsDashboard() {
 
         <button
           type="button"
-          onClick={() => navigateToScreen('STOK_ÇIKIŞI')}
+          onClick={() => {
+            setSelectedProduct(null);
+            navigateToScreen('STOK_ÇIKIŞI');
+          }}
           className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
             activeScreen === 'STOK_ÇIKIŞI'
               ? 'text-emerald-700 font-bold bg-emerald-50'

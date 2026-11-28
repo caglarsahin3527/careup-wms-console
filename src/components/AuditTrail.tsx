@@ -64,9 +64,12 @@ export const AuditTrail: React.FC<AuditTrailProps> = ({
   const handleExecuteConfirmedRollback = () => {
     if (!confirmingTrx) return;
     const trxId = confirmingTrx.id;
+    const linkedReqMatch = confirmingTrx.note.match(/\[Talep #(REQ-[A-Z0-9-]+)\b/i);
     onRollbackTransaction(trxId, rollbackNote);
     setSuccessBanner(
-      `${trxId} numaralı stok hareketi onayınız doğrultusunda ters kayıt (reversal) ile geri alındı.`
+      linkedReqMatch
+        ? `${trxId} numaralı stok hareketi ters kayıt ile geri alındı. İlgili personel talebi (${linkedReqMatch[1]}) tekrar değerlendirilmek üzere Onay Talepleri ekranına geri gönderildi.`
+        : `${trxId} numaralı stok hareketi onayınız doğrultusunda ters kayıt (reversal) ile geri alındı.`
     );
     setConfirmingTrx(null);
 

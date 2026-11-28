@@ -19,6 +19,16 @@ const SUPABASE_ANON_KEY =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFjcHZ0YXVodm9meXRkaWRlZ2l4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTUzNjk0MDgsImV4cCI6MjExMDk0NTQwOH0.F--IV_2FyTxhyLjvu680m5ENmdvmpKWTT491tSKi4WM';
 
 /**
+ * HTTP başlıkları (Fetch API Headers) yalnızca ISO-8859-1 (ASCII) karakter kabul eder.
+ * 'Depo Çalışanı' değerindeki 'ı' ve 'ş' karakterleri ByteString hatası fırlattığı için
+ * başlık değeri ASCII'ye dönüştürülür (PostgreSQL get_current_user_role() bunu 'Depo Çalışanı' olarak çözer).
+ */
+function toAsciiRoleHeader(role: UserRole): string {
+  if (role === 'Depo Çalışanı') return 'Depo Calisani';
+  return role;
+}
+
+/**
  * Aktif kullanıcı rolünü (x-careup-role) HTTP başlığı olarak gönderen
  * ve RLS (Row Level Security) get_current_user_role() fonksiyonuyla konuşan istemci oluşturucu.
  */
@@ -26,7 +36,7 @@ export function getSupabaseClient(role: UserRole = 'Admin'): SupabaseClient {
   return createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
     global: {
       headers: {
-        'x-careup-role': role,
+        'x-careup-role': toAsciiRoleHeader(role),
       },
     },
   });
@@ -179,32 +189,89 @@ export async function fetchAllWarehouseData() {
 }
 
 /**
+ * Yalnızca operation_requests tablosunu Supabase'den çeker (hafif senkronizasyon için).
+ */
+export async function fetchOperationRequests(role: UserRole = 'Admin'): Promise<OperationRequest[] | null> {
+  const client = getSupabaseClient(role);
+  const { data, error } = await client
+    .from('operation_requests')
+    .select('*')
+    .order('created_at', { ascending: false });
+
+  if (error) {
+    console.warn('Supabase operation_requests fetch warning:', error.message);
+    return null;
+  }
+
+  return (data || []).map((r: any) => ({
+    id: r.id,
+    type: r.type,
+    status: r.status,
+    productId: r.product_id,
+    productSku: r.product_sku,
+    productName: r.product_name,
+    productUnit: r.product_unit,
+    lotNumber: r.lot_number,
+    amount: r.amount,
+    sourceShelf: r.source_shelf,
+    targetShelf: r.target_shelf,
+    expiryDate: r.expiry_date || undefined,
+    allocations: Array.isArray(r.allocations) ? r.allocations : undefined,
+    note: r.note || '',
+    requestedById: r.requested_by_id,
+    requestedByName: r.requested_by_name,
+    requestedByCode: r.requested_by_code,
+    requestedByRole: r.requested_by_role,
+    createdAt: r.created_at
+      ? new Date(r.created_at).toISOString().replace('T', ' ').substring(0, 16)
+      : '',
+    reviewedById: r.reviewed_by_id || undefined,
+    reviewedByName: r.reviewed_by_name || undefined,
+    reviewedByRole: r.reviewed_by_role || undefined,
+    reviewedAt: r.reviewed_at
+      ? new Date(r.reviewed_at).toISOString().replace('T', ' ').substring(0, 16)
+      : undefined,
+    reviewNote: r.review_note || undefined,
+  }));
+}
+
+/**
  * Supabase'e yeni bir hiyerarşik operasyon onay talebi kaydeder.
  */
-export async function insertOperationRequest(req: OperationRequest, role: UserRole) {
-  const sb = getSupabaseClient(role);
-  const { error } = await sb.from('operation_requests').insert({
-    id: req.id,
-    type: req.type,
-    status: req.status,
-    product_id: req.productId,
-    product_sku: req.productSku,
-    product_name: req.productName,
-    product_unit: req.productUnit,
-    lot_number: req.lotNumber,
-    amount: req.amount,
-    source_shelf: req.sourceShelf,
-    target_shelf: req.targetShelf,
-    expiry_date: req.expiryDate || null,
-    allocations: req.allocations || null,
-    note: req.note,
-    requested_by_id: req.requestedById,
-    requested_by_name: req.requestedByName,
-    requested_by_code: req.requestedByCode,
-    requested_by_role: req.requestedByRole,
-  });
-  if (error) {
-    console.warn('Supabase operation_requests insert warning:', error.message);
+export async function insertOperationRequest(
+  req: OperationRequest,
+  role: UserRole
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const sb = getSupabaseClient(role);
+    const { error } = await sb.from('operation_requests').insert({
+      id: req.id,
+      type: req.type,
+      status: req.status,
+      product_id: req.productId,
+      product_sku: req.productSku,
+      product_name: req.productName,
+      product_unit: req.productUnit,
+      lot_number: req.lotNumber,
+      amount: req.amount,
+      source_shelf: req.sourceShelf,
+      target_shelf: req.targetShelf,
+      expiry_date: req.expiryDate || null,
+      allocations: req.allocations || null,
+      note: req.note,
+      requested_by_id: req.requestedById,
+      requested_by_name: req.requestedByName,
+      requested_by_code: req.requestedByCode,
+      requested_by_role: req.requestedByRole,
+    });
+    if (error) {
+      console.warn('Supabase operation_requests insert warning:', error.message);
+      return { success: false, error: error.message };
+    }
+    return { success: true };
+  } catch (err: any) {
+    console.warn('Supabase operation_requests insert exception:', err?.message || err);
+    return { success: false, error: err?.message || String(err) };
   }
 }
 
@@ -214,28 +281,36 @@ export async function insertOperationRequest(req: OperationRequest, role: UserRo
 export async function updateOperationRequestStatus(
   reqId: string,
   updates: {
-    status: 'ONAYLANDI' | 'REDDEDİLDİ';
-    reviewedById: string;
-    reviewedByName: string;
-    reviewedByRole: UserRole;
+    status: 'BEKLEMEDE' | 'ONAYLANDI' | 'REDDEDİLDİ';
+    reviewedById?: string;
+    reviewedByName?: string;
+    reviewedByRole?: UserRole;
     reviewNote?: string;
   },
   role: UserRole
-) {
-  const sb = getSupabaseClient(role);
-  const { error } = await sb
-    .from('operation_requests')
-    .update({
-      status: updates.status,
-      reviewed_by_id: updates.reviewedById,
-      reviewed_by_name: updates.reviewedByName,
-      reviewed_by_role: updates.reviewedByRole,
-      reviewed_at: new Date().toISOString(),
-      review_note: updates.reviewNote || null,
-    })
-    .eq('id', reqId);
-  if (error) {
-    console.warn('Supabase operation_requests update warning:', error.message);
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const sb = getSupabaseClient(role);
+    const isReopening = updates.status === 'BEKLEMEDE';
+    const { error } = await sb
+      .from('operation_requests')
+      .update({
+        status: updates.status,
+        reviewed_by_id: isReopening ? null : updates.reviewedById || null,
+        reviewed_by_name: isReopening ? null : updates.reviewedByName || null,
+        reviewed_by_role: isReopening ? null : updates.reviewedByRole || null,
+        reviewed_at: isReopening ? null : new Date().toISOString(),
+        review_note: updates.reviewNote || null,
+      })
+      .eq('id', reqId);
+    if (error) {
+      console.warn('Supabase operation_requests update warning:', error.message);
+      return { success: false, error: error.message };
+    }
+    return { success: true };
+  } catch (err: any) {
+    console.warn('Supabase operation_requests update exception:', err?.message || err);
+    return { success: false, error: err?.message || String(err) };
   }
 }
 

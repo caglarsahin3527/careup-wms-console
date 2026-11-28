@@ -49,7 +49,7 @@ interface OperationStepViewProps {
   shelves: ShelfLocation[];
   systemRules: SystemRules;
   selectedProduct: Product | null;
-  onSelectProduct: (product: Product) => void;
+  onSelectProduct: (product: Product | null) => void;
   currentRole: UserRole;
   currentUser?: WarehouseUser | null;
   operationRequests?: OperationRequest[];
@@ -616,13 +616,15 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
               </button>
             </div>
           ) : !selectedProduct ? (
-            <div className="w-full bg-white border border-slate-200 rounded-2xl p-6 sm:p-10 flex flex-col items-center justify-center text-center min-h-[240px] sm:min-h-[320px] shadow-2xs">
-              <Package className="w-10 sm:w-12 h-10 sm:h-12 text-slate-400 mb-3" />
-              <h3 className="text-sm sm:text-base font-bold text-slate-800 mb-1">
+            <div className="w-full bg-white border border-slate-200 rounded-2xl p-6 sm:p-10 flex flex-col items-center justify-center text-center min-h-[260px] sm:min-h-[340px] shadow-2xs">
+              <div className="w-14 h-14 rounded-2xl bg-teal-50 border border-teal-200 flex items-center justify-center mb-3 text-teal-700 shadow-2xs">
+                <Package className="w-7 h-7" />
+              </div>
+              <h3 className="text-base font-bold text-slate-800 mb-1">
                 İşlem Yapılacak Ürünü Seçin
               </h3>
-              <p className="text-xs text-slate-500 max-w-xs leading-relaxed">
-                Yukarıdan barkod okutun veya hızlı seçim listesinden bir ürüne tıklayın.
+              <p className="text-xs text-slate-500 max-w-sm leading-relaxed">
+                Kamera ile barkod taratın, barkod/SKU arayın veya sol paneldeki <strong className="text-teal-700">Hızlı Seçim</strong> listesinden bir ürüne tıklayın.
               </p>
             </div>
           ) : (
@@ -638,6 +640,15 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
                     <span className="text-xs font-bold text-teal-800 uppercase tracking-wider">
                       Aktif Ürün Kartı
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => onSelectProduct(null)}
+                      className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold text-slate-500 hover:text-rose-700 bg-slate-100 hover:bg-rose-50 border border-slate-200 hover:border-rose-200 transition-colors cursor-pointer"
+                      title="Ürün seçimini sıfırla ve farklı ürün okut"
+                    >
+                      <X className="w-3 h-3" />
+                      <span>Seçimi Temizle</span>
+                    </button>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">

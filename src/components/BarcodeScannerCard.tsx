@@ -132,6 +132,12 @@ export const BarcodeScannerCard: React.FC<BarcodeScannerCardProps> = ({
     onUnmatchedBarcodeRef.current = onUnmatchedBarcode;
   }, [products, onSelectProduct, onUnmatchedBarcode]);
 
+  useEffect(() => {
+    if (!selectedProduct) {
+      setSearchInput('');
+    }
+  }, [selectedProduct]);
+
   const getTrack = () => streamRef.current?.getVideoTracks()[0] ?? null;
 
   /**

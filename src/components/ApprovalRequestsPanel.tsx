@@ -461,6 +461,19 @@ export const ApprovalRequestsPanel: React.FC<ApprovalRequestsPanelProps> = ({
                   </div>
                 )}
 
+                {/* Reopened after rollback info */}
+                {req.status === 'BEKLEMEDE' && req.reviewNote && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+                    <RefreshCw className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                    <div>
+                      <strong className="block text-amber-900">
+                        Ters Kayıt Sonrası Tekrar Değerlendirmede
+                      </strong>
+                      <span>{req.reviewNote}</span>
+                    </div>
+                  </div>
+                )}
+
                 {/* Reviewed Info (if already approved or rejected) */}
                 {req.status !== 'BEKLEMEDE' && req.reviewedByName && (
                   <div
