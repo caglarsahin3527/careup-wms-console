@@ -57,6 +57,7 @@ interface AdminPanelProps {
   onResetPassword?: (authUserId: string, newPass: string) => Promise<{ success: boolean; error?: string }>;
   onUpdateSystemRules: (newRules: SystemRules) => void;
   onResetSystemData: () => void;
+  onOpenQuarantineList?: () => void;
   onBackHome: () => void;
 }
 
@@ -80,6 +81,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onResetPassword,
   onUpdateSystemRules,
   onResetSystemData,
+  onOpenQuarantineList,
   onBackHome,
 }) => {
   const [activeTab, setActiveTab] = useState<'PRODUCTS' | 'SHELVES' | 'USERS_RULES'>('PRODUCTS');
@@ -531,6 +533,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <Users className="w-3.5 h-3.5" />
             <span>Personel &amp; Kurallar</span>
           </button>
+          {onOpenQuarantineList && (
+            <button
+              type="button"
+              onClick={onOpenQuarantineList}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer shrink-0 text-rose-700 hover:bg-rose-50 hover:text-rose-800"
+            >
+              <ShieldAlert className="w-3.5 h-3.5" />
+              <span>Karantina Listesi</span>
+            </button>
+          )}
         </div>
       </div>
 

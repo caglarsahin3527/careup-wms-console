@@ -20,6 +20,7 @@ DROP FUNCTION IF EXISTS public.admin_create_staff_account(TEXT, TEXT, TEXT, TEXT
 DROP FUNCTION IF EXISTS public.admin_reset_staff_password(UUID, TEXT) CASCADE;
 DROP FUNCTION IF EXISTS public.admin_delete_staff(TEXT) CASCADE;
 DROP FUNCTION IF EXISTS public.set_user_role(TEXT, TEXT) CASCADE;
+DROP FUNCTION IF EXISTS public.get_current_warehouse_user_id() CASCADE;
 DROP FUNCTION IF EXISTS public.get_current_user_role() CASCADE;
 
 DROP TABLE IF EXISTS public.operation_requests CASCADE;
@@ -113,10 +114,22 @@ CREATE TABLE public.transactions (
   source_shelf TEXT NOT NULL,
   target_shelf TEXT NOT NULL,
   user_role TEXT NOT NULL CHECK (user_role IN ('Depo Çalışanı', 'Depo Sorumlusu', 'Admin')),
+  performed_by_id TEXT,
+  performed_by_name TEXT,
+  performed_by_code TEXT,
+  requested_by_id TEXT,
+  requested_by_name TEXT,
+  requested_by_code TEXT,
+  requested_by_role TEXT CHECK (requested_by_role IS NULL OR requested_by_role IN ('Depo Çalışanı', 'Depo Sorumlusu', 'Admin')),
   note TEXT NOT NULL DEFAULT '',
   is_reversed BOOLEAN NOT NULL DEFAULT false,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE INDEX idx_transactions_performed_by_id ON public.transactions(performed_by_id);
+CREATE INDEX idx_transactions_requested_by_id ON public.transactions(requested_by_id);
+CREATE INDEX idx_transactions_user_role ON public.transactions(user_role);
+CREATE INDEX idx_transactions_requested_by_role ON public.transactions(requested_by_role);
 
 -- 1.7 Hiyerarşik Operasyon Onay Talepleri Tablosu
 -- Depo Çalışanı tarafından başlatılan STOK_GİRİŞİ, STOK_ÇIKIŞI ve TRANSFER talepleri
@@ -197,6 +210,41 @@ BEGIN
   END IF;
 
   RETURN 'Depo Çalışanı';
+END;
+$$;
+
+-- 2.2 Aktif kullanıcının warehouse_users.id bilgisini güvenli şekilde çözen fonksiyon
+CREATE OR REPLACE FUNCTION public.get_current_warehouse_user_id()
+RETURNS TEXT
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth
+AS $$
+DECLARE
+  v_user_id TEXT;
+  v_header_user_id TEXT;
+BEGIN
+  IF auth.uid() IS NOT NULL THEN
+    SELECT id INTO v_user_id
+    FROM public.warehouse_users
+    WHERE auth_user_id = auth.uid() AND is_active = true
+    LIMIT 1;
+
+    IF v_user_id IS NOT NULL THEN
+      RETURN v_user_id;
+    END IF;
+  END IF;
+
+  BEGIN
+    v_header_user_id := NULLIF(
+      BTRIM(current_setting('request.headers', true)::json->>'x-careup-user-id'),
+      ''
+    );
+  EXCEPTION WHEN OTHERS THEN
+    v_header_user_id := NULL;
+  END;
+
+  RETURN v_header_user_id;
 END;
 $$;
 
@@ -465,7 +513,33 @@ CREATE POLICY "Tum_Roller_Okuma_Shelves" ON public.shelf_locations FOR SELECT US
 CREATE POLICY "Tum_Roller_Okuma_Users" ON public.warehouse_users FOR SELECT USING (true);
 CREATE POLICY "Tum_Roller_Okuma_Products" ON public.products FOR SELECT USING (true);
 CREATE POLICY "Tum_Roller_Okuma_Batches" ON public.batches FOR SELECT USING (true);
-CREATE POLICY "Tum_Roller_Okuma_Transactions" ON public.transactions FOR SELECT USING (true);
+CREATE POLICY "Rol_Bazli_Okuma_Transactions" ON public.transactions
+  FOR SELECT USING (
+    public.get_current_user_role() = 'Admin'
+    OR (
+      public.get_current_user_role() = 'Depo Sorumlusu'
+      AND (
+        (
+          public.get_current_warehouse_user_id() IS NOT NULL
+          AND (
+            performed_by_id = public.get_current_warehouse_user_id()
+            OR requested_by_id = public.get_current_warehouse_user_id()
+          )
+        )
+        OR user_role = 'Depo Çalışanı'
+        OR requested_by_role = 'Depo Çalışanı'
+        OR (performed_by_id IS NULL AND user_role = 'Depo Sorumlusu')
+      )
+    )
+    OR (
+      public.get_current_user_role() = 'Depo Çalışanı'
+      AND public.get_current_warehouse_user_id() IS NOT NULL
+      AND (
+        performed_by_id = public.get_current_warehouse_user_id()
+        OR requested_by_id = public.get_current_warehouse_user_id()
+      )
+    )
+  );
 CREATE POLICY "Tum_Roller_Okuma_OperationRequests" ON public.operation_requests FOR SELECT USING (true);
 
 -- 4.2 ADMİN & DEPO SORUMLUSU YETKİ POLİTİKALARI (Ürün Kataloğu, Raf, Personel ve Kural Yönetimi)

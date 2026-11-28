@@ -29,15 +29,23 @@ function toAsciiRoleHeader(role: UserRole): string {
 }
 
 /**
- * Aktif kullanıcı rolünü (x-careup-role) HTTP başlığı olarak gönderen
- * ve RLS (Row Level Security) get_current_user_role() fonksiyonuyla konuşan istemci oluşturucu.
+ * Aktif kullanıcı rolünü (x-careup-role) ve kullanıcı kimliğini (x-careup-user-id)
+ * HTTP başlığı olarak gönderen ve RLS fonksiyonlarıyla konuşan istemci oluşturucu.
  */
-export function getSupabaseClient(role: UserRole = 'Admin'): SupabaseClient {
+export function getSupabaseClient(
+  role: UserRole = 'Admin',
+  userId?: string
+): SupabaseClient {
+  const headers: Record<string, string> = {
+    'x-careup-role': toAsciiRoleHeader(role),
+  };
+  if (userId) {
+    // HTTP header'ları ASCII karakter kabul ettiği için güvenli temizleme
+    headers['x-careup-user-id'] = userId.replace(/[^\x20-\x7E]/g, '');
+  }
   return createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
     global: {
-      headers: {
-        'x-careup-role': toAsciiRoleHeader(role),
-      },
+      headers,
     },
   });
 }
@@ -46,9 +54,13 @@ export const supabase = getSupabaseClient('Admin');
 
 /**
  * Supabase'den tüm depo verilerini (Ürünler + Partiler, Hareketler, Raflar, Personel, Kurallar) çeker.
+ * Hareket geçmişi (transactions) aktif kullanıcının rolü ve kimliğiyle (RLS) filtrelenir.
  */
-export async function fetchAllWarehouseData() {
-  const client = getSupabaseClient('Admin');
+export async function fetchAllWarehouseData(
+  role: UserRole = 'Depo Çalışanı',
+  userId?: string
+) {
+  const client = getSupabaseClient(role, userId);
 
   const [productsRes, batchesRes, transactionsRes, shelvesRes, usersRes, rulesRes, requestsRes] =
     await Promise.all([
@@ -113,6 +125,13 @@ export async function fetchAllWarehouseData() {
     sourceShelf: t.source_shelf,
     targetShelf: t.target_shelf,
     userRole: t.user_role,
+    performedById: t.performed_by_id || undefined,
+    performedByName: t.performed_by_name || undefined,
+    performedByCode: t.performed_by_code || undefined,
+    requestedById: t.requested_by_id || undefined,
+    requestedByName: t.requested_by_name || undefined,
+    requestedByCode: t.requested_by_code || undefined,
+    requestedByRole: t.requested_by_role || undefined,
     note: t.note,
     isReversed: t.is_reversed,
   }));
@@ -186,6 +205,67 @@ export async function fetchAllWarehouseData() {
     systemRules,
     operationRequests,
   };
+}
+
+/**
+ * Supabase'e yeni bir stok hareketi kaydeder.
+ * Yeni actor/requester sütunları henüz migre edilmemişse geriye dönük uyumlu kayıt dener.
+ */
+export async function insertTransactionToSupabase(
+  trx: Transaction,
+  role: UserRole,
+  userId?: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const sb = getSupabaseClient(role, userId);
+    const basePayload = {
+      id: trx.id,
+      timestamp: trx.timestamp,
+      type: trx.type,
+      product_sku: trx.productSku,
+      product_name: trx.productName,
+      lot_number: trx.lotNumber,
+      amount: trx.amount,
+      unit: trx.unit,
+      source_shelf: trx.sourceShelf,
+      target_shelf: trx.targetShelf,
+      user_role: trx.userRole,
+      note: trx.note,
+      is_reversed: Boolean(trx.isReversed),
+    };
+
+    const extendedPayload = {
+      ...basePayload,
+      performed_by_id: trx.performedById || null,
+      performed_by_name: trx.performedByName || null,
+      performed_by_code: trx.performedByCode || null,
+      requested_by_id: trx.requestedById || null,
+      requested_by_name: trx.requestedByName || null,
+      requested_by_code: trx.requestedByCode || null,
+      requested_by_role: trx.requestedByRole || null,
+    };
+
+    const { error } = await sb.from('transactions').insert(extendedPayload);
+    if (!error) {
+      return { success: true };
+    }
+
+    // Eğer yeni sütunlar veritabanında henüz yoksa temel sütunlarla tekrar dene
+    if (error.code === 'PGRST204' || error.code === '42703' || /column/i.test(error.message || '')) {
+      const { error: fallbackError } = await sb.from('transactions').insert(basePayload);
+      if (!fallbackError) {
+        return { success: true };
+      }
+      console.warn('Supabase transaction fallback insert error:', fallbackError.message);
+      return { success: false, error: fallbackError.message };
+    }
+
+    console.warn('Supabase transaction insert error:', error.message);
+    return { success: false, error: error.message };
+  } catch (err: any) {
+    console.warn('Supabase transaction insert exception:', err?.message || err);
+    return { success: false, error: err?.message || String(err) };
+  }
 }
 
 /**

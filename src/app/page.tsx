@@ -21,6 +21,7 @@ import {
   Home,
   PackagePlus,
   BellRing,
+  ShieldAlert,
 } from 'lucide-react';
 import { Header } from '@/components/Header';
 import { LoginScreen } from '@/components/LoginScreen';
@@ -30,6 +31,7 @@ import { AdminPanel } from '@/components/AdminPanel';
 import { InventoryModal } from '@/components/InventoryModal';
 import { ProductEntryPanel } from '@/components/ProductEntryPanel';
 import { ApprovalRequestsPanel } from '@/components/ApprovalRequestsPanel';
+import { QuarantineListPanel } from '@/components/QuarantineListPanel';
 import {
   Product,
   Transaction,
@@ -38,12 +40,15 @@ import {
   SystemRules,
   UserRole,
   OperationRequest,
+  QuarantineBatchItem,
   DEFAULT_SYSTEM_RULES,
   DEFAULT_SHELVES,
   isProductCriticalStock,
   getTotalStockInCartons,
   getProductDisposalDays,
   getServingLabel,
+  buildQuarantineList,
+  canUserViewTransaction,
 } from '@/data/mockData';
 import {
   getSupabaseClient,
@@ -54,6 +59,7 @@ import {
   fetchOperationRequests,
   insertOperationRequest,
   updateOperationRequestStatus,
+  insertTransactionToSupabase,
 } from '@/lib/supabase';
 
 type ScreenState =
@@ -62,7 +68,8 @@ type ScreenState =
   | 'AUDIT_LOG'
   | 'ADMIN_PANEL'
   | 'PRODUCT_ENTRY'
-  | 'APPROVALS';
+  | 'APPROVALS'
+  | 'QUARANTINE';
 
 const SCREEN_TO_SLUG: Record<ScreenState, string> = {
   HOME: '',
@@ -75,6 +82,7 @@ const SCREEN_TO_SLUG: Record<ScreenState, string> = {
   AUDIT_LOG: 'denetim-kaydi',
   ADMIN_PANEL: 'admin',
   PRODUCT_ENTRY: 'yeni-urun',
+  QUARANTINE: 'karantina',
 };
 
 const SLUG_TO_SCREEN: Record<string, ScreenState> = {
@@ -103,6 +111,9 @@ const SLUG_TO_SCREEN: Record<string, ScreenState> = {
   yeni_urun: 'PRODUCT_ENTRY',
   'product-entry': 'PRODUCT_ENTRY',
   product_entry: 'PRODUCT_ENTRY',
+  karantina: 'QUARANTINE',
+  'karantina-listesi': 'QUARANTINE',
+  quarantine: 'QUARANTINE',
 };
 
 const SCREEN_TITLES: Record<ScreenState, string> = {
@@ -116,6 +127,7 @@ const SCREEN_TITLES: Record<ScreenState, string> = {
   AUDIT_LOG: 'İşlem Denetim Kaydı • Biorasence WMS',
   ADMIN_PANEL: 'Admin Yönetim Paneli • Biorasence WMS',
   PRODUCT_ENTRY: 'Yeni Ürün Kartı Tanımlama • Biorasence WMS',
+  QUARANTINE: 'Karantinaya Alınanlar Listesi (Admin) • Biorasence WMS',
 };
 
 function getScreenUrl(screen: ScreenState, modalOpen: boolean = false): string {
@@ -146,6 +158,7 @@ export default function WmsDashboard() {
 
   const [currentUser, setCurrentUser] = useState<WarehouseUser | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [preselectedLot, setPreselectedLot] = useState<string | null>(null);
   const currentRole: UserRole = currentUser?.role || 'Depo Çalışanı';
   const [isOnline, setIsOnline] = useState<boolean>(true);
   const [offlineQueue, setOfflineQueue] = useState<any[]>([]);
@@ -161,8 +174,21 @@ export default function WmsDashboard() {
 
     // RBAC Güvenlik Kontrolü
     if (targetScreen === 'ADMIN_PANEL' && currentRole !== 'Admin') return;
+    if (targetScreen === 'QUARANTINE' && currentRole !== 'Admin') return;
     if (targetScreen === 'SAYIM_DÜZELTME' && currentRole === 'Depo Çalışanı') return;
     if (targetScreen === 'PRODUCT_ENTRY' && currentRole === 'Depo Çalışanı') return;
+    // Admin operasyonel saha işlemlerine (barkod okuma, stok girişi/çıkışı, transfer, sayım düzeltme) doğrudan girmez
+    if (
+      currentRole === 'Admin' &&
+      (targetScreen === 'SORGULAMA' ||
+        targetScreen === 'STOK_GİRİŞİ' ||
+        targetScreen === 'STOK_ÇIKIŞI' ||
+        targetScreen === 'TRANSFER' ||
+        targetScreen === 'SAYIM_DÜZELTME' ||
+        targetScreen === 'PRODUCT_ENTRY')
+    ) {
+      return;
+    }
 
     if (typeof window !== 'undefined') {
       const nextUrl = getScreenUrl(targetScreen, isInventoryModalOpen);
@@ -306,10 +332,24 @@ export default function WmsDashboard() {
     if (activeScreen === 'ADMIN_PANEL' && currentRole !== 'Admin') {
       navigateToScreen('HOME', true);
     }
+    if (activeScreen === 'QUARANTINE' && currentRole !== 'Admin') {
+      navigateToScreen('HOME', true);
+    }
     if (activeScreen === 'SAYIM_DÜZELTME' && currentRole === 'Depo Çalışanı') {
       navigateToScreen('HOME', true);
     }
     if (activeScreen === 'PRODUCT_ENTRY' && currentRole === 'Depo Çalışanı') {
+      navigateToScreen('HOME', true);
+    }
+    if (
+      currentRole === 'Admin' &&
+      (activeScreen === 'SORGULAMA' ||
+        activeScreen === 'STOK_GİRİŞİ' ||
+        activeScreen === 'STOK_ÇIKIŞI' ||
+        activeScreen === 'TRANSFER' ||
+        activeScreen === 'SAYIM_DÜZELTME' ||
+        activeScreen === 'PRODUCT_ENTRY')
+    ) {
       navigateToScreen('HOME', true);
     }
   }, [activeScreen, currentRole]);
@@ -319,10 +359,12 @@ export default function WmsDashboard() {
     let isMounted = true;
 
     // Load saved auth user
+    let initialAuthUser: WarehouseUser | null = null;
     try {
       const savedAuth = localStorage.getItem('careup_auth_user');
       if (savedAuth) {
         const parsed: WarehouseUser = JSON.parse(savedAuth);
+        initialAuthUser = parsed;
         setCurrentUser(parsed);
       }
     } catch {}
@@ -330,7 +372,10 @@ export default function WmsDashboard() {
     async function loadInitialData() {
       setIsLoadingData(true);
       try {
-        const remote = await fetchAllWarehouseData();
+        const remote = await fetchAllWarehouseData(
+          initialAuthUser?.role || 'Depo Çalışanı',
+          initialAuthUser?.id
+        );
         if (isMounted) {
           let resolvedShelves = remote.shelves;
           if (resolvedShelves.length === 0) {
@@ -505,10 +550,14 @@ export default function WmsDashboard() {
     }
   };
 
-  const refreshWarehouseData = async () => {
+  const refreshWarehouseData = async (overrideUser?: WarehouseUser | null) => {
     if (!isOnline) return;
     try {
-      const remote = await fetchAllWarehouseData();
+      const effectiveUser = overrideUser !== undefined ? overrideUser : currentUser;
+      const remote = await fetchAllWarehouseData(
+        effectiveUser?.role || 'Depo Çalışanı',
+        effectiveUser?.id
+      );
       setUsers(remote.users);
       if (remote.shelves.length > 0) setShelves(remote.shelves);
       setProducts(remote.products);
@@ -535,7 +584,7 @@ export default function WmsDashboard() {
       localStorage.removeItem('careup_shelves_v4');
       localStorage.removeItem('careup_users_v4');
       localStorage.removeItem('careup_operation_requests_v4');
-      const remote = await fetchAllWarehouseData();
+      const remote = await fetchAllWarehouseData('Admin', currentUser?.id);
       setUsers(remote.users);
       setShelves(remote.shelves);
       setProducts(remote.products);
@@ -593,7 +642,13 @@ export default function WmsDashboard() {
         expiryDate?: string;
       }>;
     },
-    executorRole: UserRole
+    executorRole: UserRole,
+    requesterInfo?: {
+      id: string;
+      name: string;
+      code: string;
+      role: UserRole;
+    }
   ): { success: boolean; error?: string } => {
     if (!isOnline) {
       setOfflineQueue((prev) => [...prev, params]);
@@ -640,7 +695,7 @@ export default function WmsDashboard() {
             expiryDate: params.expiryDate || '2027-12-31',
             quantity: params.amount,
             shelfLocation: params.targetShelf,
-            isQuarantine: params.targetShelf.includes('KARANTINA'),
+            isQuarantine: params.targetShelf.toUpperCase().includes('KARANTINA'),
           });
         }
       } else if (params.type === 'STOK_ÇIKIŞI') {
@@ -656,7 +711,7 @@ export default function WmsDashboard() {
           updatedBatches[existingBatchIndex] = {
             ...updatedBatches[existingBatchIndex],
             shelfLocation: params.targetShelf,
-            isQuarantine: params.targetShelf.includes('KARANTINA'),
+            isQuarantine: params.targetShelf.toUpperCase().includes('KARANTINA'),
           };
         }
       } else if (params.type === 'SAYIM_DÜZELTME') {
@@ -673,6 +728,10 @@ export default function WmsDashboard() {
 
     const timestamp = new Date().toISOString().replace('T', ' ').substring(0, 16);
     const createdTransactions: Transaction[] = [];
+
+    const actorId = currentUser?.id;
+    const actorName = currentUser?.name;
+    const actorCode = currentUser?.employeeCode;
 
     if (isMultiBatchExit && params.allocations) {
       const splitSummary =
@@ -695,6 +754,13 @@ export default function WmsDashboard() {
           sourceShelf: alloc.sourceShelf,
           targetShelf: params.targetShelf,
           userRole: executorRole,
+          performedById: actorId,
+          performedByName: actorName,
+          performedByCode: actorCode,
+          requestedById: requesterInfo?.id,
+          requestedByName: requesterInfo?.name,
+          requestedByCode: requesterInfo?.code,
+          requestedByRole: requesterInfo?.role,
           note: `${params.note}${splitSummary}`,
         });
       });
@@ -711,6 +777,13 @@ export default function WmsDashboard() {
         sourceShelf: params.sourceShelf,
         targetShelf: params.targetShelf,
         userRole: executorRole,
+        performedById: actorId,
+        performedByName: actorName,
+        performedByCode: actorCode,
+        requestedById: requesterInfo?.id,
+        requestedByName: requesterInfo?.name,
+        requestedByCode: requesterInfo?.code,
+        requestedByRole: requesterInfo?.role,
         note: params.note,
       });
     }
@@ -723,9 +796,9 @@ export default function WmsDashboard() {
       setSelectedProduct(refreshed);
     }
 
-    // Sync to Supabase in background with active UserRole header for RLS
+    // Sync to Supabase in background with active UserRole & UserId headers for RLS
     if (isOnline) {
-      const sb = getSupabaseClient(executorRole);
+      const sb = getSupabaseClient(executorRole, currentUser?.id);
       const targetProd = updatedProducts.find((p) => p.id === targetProduct.id);
 
       const affectedLotNumbers =
@@ -756,25 +829,7 @@ export default function WmsDashboard() {
       }
 
       for (const newTrx of createdTransactions) {
-        sb.from('transactions')
-          .insert({
-            id: newTrx.id,
-            timestamp: newTrx.timestamp,
-            type: newTrx.type,
-            product_sku: newTrx.productSku,
-            product_name: newTrx.productName,
-            lot_number: newTrx.lotNumber,
-            amount: newTrx.amount,
-            unit: newTrx.unit,
-            source_shelf: newTrx.sourceShelf,
-            target_shelf: newTrx.targetShelf,
-            user_role: newTrx.userRole,
-            note: newTrx.note,
-            is_reversed: false,
-          })
-          .then(({ error }) => {
-            if (error) console.warn('Supabase transaction insert error:', error.message);
-          });
+        insertTransactionToSupabase(newTrx, executorRole, currentUser?.id);
       }
     }
 
@@ -804,6 +859,23 @@ export default function WmsDashboard() {
         success: false,
         error: 'Yetkisiz İşlem: Sayım düzeltme ve mutabakat yetkisi yalnızca Depo Sorumlusu ve Admin rollerine aittir.',
       };
+    }
+
+    // Karantina İzolasyon Kuralı: Karantinada bulunan partiler normal transfer ekranından
+    // diğer depo/aktif raflara aktarılamaz; yalnızca Karantina rafları arasında taşınabilir.
+    if (params.type === 'TRANSFER') {
+      const targetBatch = selectedProduct.batches.find((b) => b.lotNumber === params.lotNumber);
+      const isSourceQuarantine =
+        Boolean(targetBatch?.isQuarantine) ||
+        (targetBatch?.shelfLocation || params.sourceShelf).toUpperCase().includes('KARANTINA');
+      const isTargetQuarantine = params.targetShelf.toUpperCase().includes('KARANTINA');
+      if (isSourceQuarantine && !isTargetQuarantine) {
+        return {
+          success: false,
+          error:
+            'Karantina Kısıtı: Karantinada bulunan ürünler yalnızca Karantina rafları arasında taşınabilir. Diğer depo veya raflara aktarım kapalıdır.',
+        };
+      }
     }
 
     // HİYERARŞİK ONAY AKIŞI:
@@ -1010,7 +1082,13 @@ export default function WmsDashboard() {
         expiryDate: req.expiryDate,
         allocations: resolvedAllocations,
       },
-      currentRole
+      currentRole,
+      {
+        id: req.requestedById,
+        name: req.requestedByName,
+        code: req.requestedByCode,
+        role: req.requestedByRole,
+      }
     );
 
     if (!execResult.success) return execResult;
@@ -1067,6 +1145,7 @@ export default function WmsDashboard() {
 
     const approverName = currentUser?.name || currentRole;
     const reviewedAt = new Date().toISOString().replace('T', ' ').substring(0, 16);
+    const resolvedReviewNote = reviewNote || 'Depo Sorumlusu tarafından reddedildi.';
     const nextRequests = operationRequests.map((r) =>
       r.id === requestId
         ? {
@@ -1076,11 +1155,37 @@ export default function WmsDashboard() {
             reviewedByName: approverName,
             reviewedByRole: currentRole,
             reviewedAt,
-            reviewNote: reviewNote || 'Depo Sorumlusu tarafından reddedildi.',
+            reviewNote: resolvedReviewNote,
           }
         : r
     );
     persistOperationRequests(nextRequests);
+
+    // Red kararını Hareket Geçmişine (Denetim İzi) kaydet; böylece red kararı da ters kayıt ile geri alınabilir.
+    const rejectionLog: Transaction = {
+      id: `REJ-${Math.floor(10000 + Math.random() * 90000)}`,
+      timestamp: reviewedAt,
+      type: req.type,
+      productSku: req.productSku,
+      productName: req.productName,
+      lotNumber: req.lotNumber,
+      amount: req.amount,
+      unit: req.productUnit,
+      sourceShelf: req.sourceShelf,
+      targetShelf: req.targetShelf,
+      userRole: currentRole,
+      performedById: currentUser?.id,
+      performedByName: currentUser?.name,
+      performedByCode: currentUser?.employeeCode,
+      requestedById: req.requestedById,
+      requestedByName: req.requestedByName,
+      requestedByCode: req.requestedByCode,
+      requestedByRole: req.requestedByRole,
+      note: `[TALEP_REDDİ] [Talep #${req.id} • Talep Eden: ${req.requestedByName} (${req.requestedByCode}) • Reddeden: ${approverName} (${currentRole})] ${resolvedReviewNote}`,
+      isReversed: false,
+    };
+
+    persistData(products, [rejectionLog, ...transactions]);
 
     if (isOnline) {
       updateOperationRequestStatus(
@@ -1090,10 +1195,12 @@ export default function WmsDashboard() {
           reviewedById: currentUser?.id || 'supervisor',
           reviewedByName: approverName,
           reviewedByRole: currentRole,
-          reviewNote: reviewNote || 'Depo Sorumlusu tarafından reddedildi.',
+          reviewNote: resolvedReviewNote,
         },
         currentRole
       );
+
+      insertTransactionToSupabase(rejectionLog, currentRole, currentUser?.id);
     }
 
     return { success: true };
@@ -1104,36 +1211,56 @@ export default function WmsDashboard() {
 
     const targetTrx = transactions.find((t) => t.id === transactionId);
     if (!targetTrx || targetTrx.isReversed) return;
+    if (!canUserViewTransaction(targetTrx, currentUser)) return;
+
+    const isRejectionTrx =
+      targetTrx.id.startsWith('REJ-') || targetTrx.note.startsWith('[TALEP_REDDİ]');
 
     const reverseAmount = targetTrx.amount;
     const reverseType: 'STOK_GİRİŞİ' | 'STOK_ÇIKIŞI' =
       targetTrx.type === 'STOK_GİRİŞİ' ? 'STOK_ÇIKIŞI' : 'STOK_GİRİŞİ';
 
-    const updatedProducts = products.map((prod) => {
-      if (prod.sku !== targetTrx.productSku) return prod;
+    // Red kaydı stok bakiyesini değiştirmediği için ters kayıtta stok/raf değişikliği yapılmaz.
+    const updatedProducts = isRejectionTrx
+      ? products
+      : products.map((prod) => {
+          if (prod.sku !== targetTrx.productSku) return prod;
 
-      const updatedBatches = prod.batches.map((b) => {
-        if (b.lotNumber !== targetTrx.lotNumber) return b;
-        if (targetTrx.type === 'TRANSFER') {
-          return {
-            ...b,
-            shelfLocation: targetTrx.sourceShelf,
-            isQuarantine: targetTrx.sourceShelf.includes('KARANTINA'),
-          };
-        }
-        const newQty =
-          reverseType === 'STOK_GİRİŞİ'
-            ? b.quantity + reverseAmount
-            : Math.max(0, b.quantity - reverseAmount);
-        return { ...b, quantity: newQty };
-      });
+          const updatedBatches = prod.batches.map((b) => {
+            if (b.lotNumber !== targetTrx.lotNumber) return b;
+            if (targetTrx.type === 'TRANSFER') {
+              return {
+                ...b,
+                shelfLocation: targetTrx.sourceShelf,
+                isQuarantine: targetTrx.sourceShelf.includes('KARANTINA'),
+              };
+            }
+            const newQty =
+              reverseType === 'STOK_GİRİŞİ'
+                ? b.quantity + reverseAmount
+                : Math.max(0, b.quantity - reverseAmount);
+            return { ...b, quantity: newQty };
+          });
 
-      return { ...prod, batches: updatedBatches };
-    });
+          return { ...prod, batches: updatedBatches };
+        });
 
     const updatedTransactions = transactions.map((t) =>
       t.id === transactionId ? { ...t, isReversed: true } : t
     );
+
+    const inheritedRequesterId =
+      targetTrx.requestedById ||
+      (targetTrx.userRole === 'Depo Çalışanı' ? targetTrx.performedById : undefined);
+    const inheritedRequesterName =
+      targetTrx.requestedByName ||
+      (targetTrx.userRole === 'Depo Çalışanı' ? targetTrx.performedByName : undefined);
+    const inheritedRequesterCode =
+      targetTrx.requestedByCode ||
+      (targetTrx.userRole === 'Depo Çalışanı' ? targetTrx.performedByCode : undefined);
+    const inheritedRequesterRole =
+      targetTrx.requestedByRole ||
+      (targetTrx.userRole === 'Depo Çalışanı' ? 'Depo Çalışanı' : undefined);
 
     const reversalLog: Transaction = {
       id: `REV-${Math.floor(10000 + Math.random() * 90000)}`,
@@ -1144,24 +1271,42 @@ export default function WmsDashboard() {
       lotNumber: targetTrx.lotNumber,
       amount: targetTrx.amount,
       unit: targetTrx.unit,
-      sourceShelf: targetTrx.targetShelf,
-      targetShelf: targetTrx.sourceShelf,
+      sourceShelf: isRejectionTrx ? targetTrx.sourceShelf : targetTrx.targetShelf,
+      targetShelf: isRejectionTrx ? targetTrx.targetShelf : targetTrx.sourceShelf,
       userRole: currentRole,
-      note: customNote || `${targetTrx.id} nolu işlem ters kayıt ile geri alındı.`,
+      performedById: currentUser?.id,
+      performedByName: currentUser?.name,
+      performedByCode: currentUser?.employeeCode,
+      requestedById: inheritedRequesterId,
+      requestedByName: inheritedRequesterName,
+      requestedByCode: inheritedRequesterCode,
+      requestedByRole: inheritedRequesterRole,
+      note:
+        customNote ||
+        (isRejectionTrx
+          ? `${targetTrx.id} nolu talep reddi kararı ters kayıt ile geri alındı.`
+          : `${targetTrx.id} nolu işlem ters kayıt ile geri alındı.`),
     };
 
     persistData(updatedProducts, [reversalLog, ...updatedTransactions]);
 
-    // Eğer geri alınan hareket bir personel onay talebinden (REQ-...) kaynaklandıysa,
+    // Eğer geri alınan hareket (onaylanmış işlem veya red kararı) bir personel onay talebinden (REQ-...) kaynaklandıysa,
     // talebi tekrar Depo Sorumlusunun değerlendirebilmesi için BEKLEMEDE durumuna döndür.
     const reqMatch = targetTrx.note.match(/\[Talep #(REQ-[A-Z0-9-]+)\b/i);
     if (reqMatch) {
       const linkedReqId = reqMatch[1];
       const linkedReq = operationRequests.find((r) => r.id === linkedReqId);
-      if (linkedReq && linkedReq.status === 'ONAYLANDI') {
-        const reopenNote = `Ters kayıt (${reversalLog.id}) ile geri alındı ve tekrar değerlendirmeye açıldı.${
-          customNote ? ` Gerekçe: ${customNote}` : ''
-        }`;
+      if (
+        linkedReq &&
+        (linkedReq.status === 'ONAYLANDI' || linkedReq.status === 'REDDEDİLDİ')
+      ) {
+        const reopenNote = isRejectionTrx
+          ? `Red kararı ters kayıt (${reversalLog.id}) ile geri alındı ve tekrar değerlendirmeye açıldı.${
+              customNote ? ` Gerekçe: ${customNote}` : ''
+            }`
+          : `Ters kayıt (${reversalLog.id}) ile geri alındı ve tekrar değerlendirmeye açıldı.${
+              customNote ? ` Gerekçe: ${customNote}` : ''
+            }`;
         const nextRequests = operationRequests.map((r) =>
           r.id === linkedReqId
             ? {
@@ -1190,31 +1335,33 @@ export default function WmsDashboard() {
       }
     }
 
-    if (selectedProduct) {
+    if (selectedProduct && !isRejectionTrx) {
       const refreshed = updatedProducts.find((p) => p.id === selectedProduct.id) || null;
       setSelectedProduct(refreshed);
     }
 
-    // Sync Rollback to Supabase with active UserRole header (RLS allows only Depo Sorumlusu & Admin)
+    // Sync Rollback to Supabase with active UserRole & UserId headers (RLS allows only Depo Sorumlusu & Admin)
     if (isOnline) {
-      const sb = getSupabaseClient(currentRole);
-      const affectedProduct = updatedProducts.find((p) => p.sku === targetTrx.productSku);
-      const affectedBatch = affectedProduct?.batches.find(
-        (b) => b.lotNumber === targetTrx.lotNumber
-      );
+      const sb = getSupabaseClient(currentRole, currentUser?.id);
+      if (!isRejectionTrx) {
+        const affectedProduct = updatedProducts.find((p) => p.sku === targetTrx.productSku);
+        const affectedBatch = affectedProduct?.batches.find(
+          (b) => b.lotNumber === targetTrx.lotNumber
+        );
 
-      if (affectedProduct && affectedBatch) {
-        sb.from('batches')
-          .update({
-            quantity: affectedBatch.quantity,
-            shelf_location: affectedBatch.shelfLocation,
-            is_quarantine: affectedBatch.isQuarantine,
-          })
-          .eq('product_id', affectedProduct.id)
-          .eq('lot_number', affectedBatch.lotNumber)
-          .then(({ error }) => {
-            if (error) console.warn('Supabase batch rollback error:', error.message);
-          });
+        if (affectedProduct && affectedBatch) {
+          sb.from('batches')
+            .update({
+              quantity: affectedBatch.quantity,
+              shelf_location: affectedBatch.shelfLocation,
+              is_quarantine: affectedBatch.isQuarantine,
+            })
+            .eq('product_id', affectedProduct.id)
+            .eq('lot_number', affectedBatch.lotNumber)
+            .then(({ error }) => {
+              if (error) console.warn('Supabase batch rollback error:', error.message);
+            });
+        }
       }
 
       sb.from('transactions')
@@ -1224,25 +1371,7 @@ export default function WmsDashboard() {
           if (error) console.warn('Supabase transaction reversal update error:', error.message);
         });
 
-      sb.from('transactions')
-        .insert({
-          id: reversalLog.id,
-          timestamp: reversalLog.timestamp,
-          type: reversalLog.type,
-          product_sku: reversalLog.productSku,
-          product_name: reversalLog.productName,
-          lot_number: reversalLog.lotNumber,
-          amount: reversalLog.amount,
-          unit: reversalLog.unit,
-          source_shelf: reversalLog.sourceShelf,
-          target_shelf: reversalLog.targetShelf,
-          user_role: reversalLog.userRole,
-          note: reversalLog.note,
-          is_reversed: false,
-        })
-        .then(({ error }) => {
-          if (error) console.warn('Supabase reversal log insert error:', error.message);
-        });
+      insertTransactionToSupabase(reversalLog, currentRole, currentUser?.id);
     }
   };
 
@@ -1614,8 +1743,80 @@ export default function WmsDashboard() {
       .then();
   };
 
+  const handleQuickMoveToQuarantine = (
+    item: QuarantineBatchItem,
+    targetQuarantineShelf: string
+  ): { success: boolean; error?: string } => {
+    if (currentRole !== 'Admin') {
+      return {
+        success: false,
+        error: 'Yetkisiz İşlem: Yalnızca Admin karantina transferi uygulayabilir.',
+      };
+    }
+
+    const reasonLabel =
+      item.category === 'EXPIRED'
+        ? "SKT'si geçmiş ürün (Admin Karantina Listesi)"
+        : item.category === 'SKT_PLUS_30'
+        ? `SKT +${item.minBufferDays} gün kuralı (Admin Karantina Listesi)`
+        : `SKT +${item.minBufferDays}/+60 servis bazlı kural mekanizması (${item.disposalThresholdDays} gün eşiği)`;
+
+    return applyTransactionToStock(
+      item.product,
+      {
+        type: 'TRANSFER',
+        lotNumber: item.batch.lotNumber,
+        amount: item.batch.quantity,
+        sourceShelf: item.batch.shelfLocation,
+        targetShelf: targetQuarantineShelf,
+        note: `Admin Karantina Listesi üzerinden izole edildi: ${reasonLabel}`,
+        expiryDate: item.batch.expiryDate,
+      },
+      'Admin'
+    );
+  };
+
+  const handleReleaseFromQuarantine = (
+    item: QuarantineBatchItem,
+    targetReturnShelf: string
+  ): { success: boolean; error?: string } => {
+    if (currentRole !== 'Admin') {
+      return {
+        success: false,
+        error: 'Yetkisiz İşlem: Yalnızca Admin karantinadan çıkarma işlemi yapabilir.',
+      };
+    }
+    if (!targetReturnShelf || targetReturnShelf.toUpperCase().includes('KARANTINA')) {
+      return {
+        success: false,
+        error: 'Lütfen karantina dışındaki geçerli bir depo rafı seçiniz.',
+      };
+    }
+
+    return applyTransactionToStock(
+      item.product,
+      {
+        type: 'TRANSFER',
+        lotNumber: item.batch.lotNumber,
+        amount: item.batch.quantity,
+        sourceShelf: item.batch.shelfLocation,
+        targetShelf: targetReturnShelf,
+        note: `Admin Karantina Listesi üzerinden karantinadan çıkarıldı (Geri Alma: ${item.batch.shelfLocation} → ${targetReturnShelf})`,
+        expiryDate: item.batch.expiryDate,
+      },
+      'Admin'
+    );
+  };
+
   // Summary Metrics
+  const visibleTransactions = transactions.filter((trx) =>
+    canUserViewTransaction(trx, currentUser)
+  );
   const criticalProducts = products.filter((p) => isProductCriticalStock(p));
+  const quarantineItems =
+    currentRole === 'Admin'
+      ? buildQuarantineList(products, systemRules.minExpiryDaysForExit)
+      : [];
   const pendingRequests = operationRequests.filter((r) => r.status === 'BEKLEMEDE');
   const pendingRequestsCount = pendingRequests.length;
   const myRequests = operationRequests.filter((r) => r.requestedById === currentUser?.id);
@@ -1632,6 +1833,7 @@ export default function WmsDashboard() {
     const disposalThresholdDays = getProductDisposalDays(p, systemRules.minExpiryDaysForExit);
     p.batches.forEach((b) => {
       if (b.quantity <= 0) return;
+      if (b.isQuarantine || b.shelfLocation.toUpperCase().includes('KARANTINA')) return;
       const diff = Math.ceil(
         (new Date(b.expiryDate).getTime() - new Date('2026-11-22').getTime()) /
           (1000 * 60 * 60 * 24)
@@ -1660,6 +1862,8 @@ export default function WmsDashboard() {
         badge: 'Operasyonel Sorgu',
         iconTheme: 'text-teal-700 bg-teal-50 border-teal-200',
         hoverBorder: 'hover:border-teal-500',
+        stat: 'Hızlı Kamera / Barkod',
+        actionLabel: 'Sorgula',
         onClick: () => {
           setSelectedProduct(null);
           navigateToScreen('SORGULAMA');
@@ -1674,6 +1878,8 @@ export default function WmsDashboard() {
         badge: 'Mal Kabul Operasyonu',
         iconTheme: 'text-blue-700 bg-blue-50 border-blue-200',
         hoverBorder: 'hover:border-blue-500',
+        stat: 'Lot & SKT Takibi',
+        actionLabel: 'Mal Kabul Yap',
         onClick: () => {
           setSelectedProduct(null);
           navigateToScreen('STOK_GİRİŞİ');
@@ -1688,6 +1894,8 @@ export default function WmsDashboard() {
         badge: 'FEFO Öncelikli',
         iconTheme: 'text-emerald-700 bg-emerald-50 border-emerald-200',
         hoverBorder: 'hover:border-emerald-500',
+        stat: 'FEFO Sevkiyat',
+        actionLabel: 'Çıkış Yap',
         onClick: () => {
           setSelectedProduct(null);
           navigateToScreen('STOK_ÇIKIŞI');
@@ -1702,6 +1910,8 @@ export default function WmsDashboard() {
         badge: 'İç Lojistik & Karantina',
         iconTheme: 'text-indigo-700 bg-indigo-50 border-indigo-200',
         hoverBorder: 'hover:border-indigo-500',
+        stat: 'İç Transfer & Karantina',
+        actionLabel: 'Transfer Et',
         onClick: () => {
           setSelectedProduct(null);
           navigateToScreen('TRANSFER');
@@ -1724,17 +1934,21 @@ export default function WmsDashboard() {
               : `${myRequests.length} Talep Kaydı`,
           iconTheme: 'text-amber-700 bg-amber-50 border-amber-200',
           hoverBorder: 'hover:border-amber-500',
+          stat: `${myRequests.length} Talep Kaydı`,
+          actionLabel: 'Taleplerimi Gör',
           onClick: () => navigateToScreen('APPROVALS'),
         },
         {
           id: 'AUDIT_LOG' as ScreenState,
           title: 'Hareket Geçmişi (Denetim İzi)',
           description:
-            'Depoda gerçekleştirilen tüm giriş, çıkış ve transfer hareketlerini inceleyin (Salt Okunur).',
+            'Kendi gerçekleştirdiğiniz giriş, çıkış ve transfer hareket kayıtlarınızı inceleyin (Salt Okunur).',
           icon: History,
-          badge: `${transactions.length} Hareket Kaydı (Görüntüleme)`,
+          badge: `${visibleTransactions.length} Hareket Kaydım`,
           iconTheme: 'text-slate-700 bg-slate-100 border-slate-300',
           hoverBorder: 'hover:border-slate-500',
+          stat: `${visibleTransactions.length} Hareket Kaydım`,
+          actionLabel: 'Geçmişi İncele',
           onClick: () => navigateToScreen('AUDIT_LOG'),
         },
         {
@@ -1746,6 +1960,8 @@ export default function WmsDashboard() {
           badge: `${products.length} Ürün Kartı`,
           iconTheme: 'text-teal-700 bg-teal-50 border-teal-200',
           hoverBorder: 'hover:border-teal-500',
+          stat: `${products.length} Kayıtlı Ürün`,
+          actionLabel: 'Kataloğu Aç',
           onClick: () => handleOpenInventoryModal(),
         },
       ];
@@ -1769,6 +1985,8 @@ export default function WmsDashboard() {
               : 'text-amber-700 bg-amber-50 border-amber-200',
           hoverBorder:
             pendingRequestsCount > 0 ? 'hover:border-rose-500' : 'hover:border-amber-500',
+          stat: `${pendingRequestsCount} Onay Bekliyor`,
+          actionLabel: 'Onay Ekranı',
           onClick: () => navigateToScreen('APPROVALS'),
         },
         ...baseCards,
@@ -1781,6 +1999,8 @@ export default function WmsDashboard() {
           badge: `${products.length} Kayıtlı Ürün`,
           iconTheme: 'text-teal-700 bg-teal-50 border-teal-200',
           hoverBorder: 'hover:border-teal-500',
+          stat: `${products.length} Kayıtlı Ürün`,
+          actionLabel: 'Ürün Tanımla',
           onClick: () => navigateToScreen('PRODUCT_ENTRY'),
         },
         {
@@ -1792,6 +2012,8 @@ export default function WmsDashboard() {
           badge: 'Sorumlu Yetkili',
           iconTheme: 'text-amber-700 bg-amber-50 border-amber-200',
           hoverBorder: 'hover:border-amber-500',
+          stat: 'Fiziksel Sayım Mutabakatı',
+          actionLabel: 'Düzeltme Yap',
           onClick: () => {
             setSelectedProduct(null);
             navigateToScreen('SAYIM_DÜZELTME');
@@ -1801,23 +2023,57 @@ export default function WmsDashboard() {
           id: 'AUDIT_LOG' as ScreenState,
           title: 'Hareket Geçmişi & Onaylı Geri Alma',
           description:
-            'Yapılan tüm giriş, çıkış ve transferleri inceleyin; hatalı kayıtları yetkili onayı ve Ters Kayıt ile geri alın.',
+            'Kendi işlemlerinizi ve depo çalışanlarının hareketlerini inceleyin; hatalı kayıtları Ters Kayıt ile geri alın.',
           icon: History,
-          badge: `${transactions.length} Hareket Kaydı (Geri Alma Açık)`,
+          badge: `${visibleTransactions.length} Hareket Kaydı (Geri Alma Açık)`,
           iconTheme: 'text-slate-700 bg-slate-100 border-slate-300',
           hoverBorder: 'hover:border-slate-500',
+          stat: `${visibleTransactions.length} Kayıt (Geri Alma Açık)`,
+          actionLabel: 'Denetim İzi',
           onClick: () => navigateToScreen('AUDIT_LOG'),
         },
       ];
     }
 
-    // Admin Rolü: Tüm operasyonlar + Sistem & Ana Veri Yönetimi Paneli
+    // Admin Rolü: Yalnızca Yönetim, Karantina, Onay ve Denetim (Saha/Operasyonel işlemler yok)
     return [
       {
-        id: 'APPROVALS' as ScreenState,
-        title: 'Onay Talepleri (Hiyerarşik Kontrol)',
+        id: 'ADMIN_PANEL' as ScreenState,
+        title: 'Sistem & Ana Veri Yönetimi',
         description:
-          'Depo çalışanlarının gönderdiği stok giriş, çıkış ve transfer taleplerini inceleyin, onaylayın veya reddedin.',
+          'Ürün ana verileri, EAN-13 barkod tanımları, kritik stok eşikleri, raf ve ambar adresleri, personel hesapları ve sistem iş kurallarını merkezi olarak yönetin.',
+        icon: Settings,
+        badge: 'Admin Paneli • Tam Yetki',
+        iconTheme: 'text-slate-900 bg-slate-100 border-slate-300',
+        hoverBorder: 'hover:border-slate-800',
+        stat: `${products.length} Ürün • ${shelves.length} Raf • ${users.length} Personel`,
+        actionLabel: 'Yönetim Paneline Git',
+        onClick: () => navigateToScreen('ADMIN_PANEL'),
+      },
+      {
+        id: 'QUARANTINE' as ScreenState,
+        title: 'Karantinaya Alınanlar Listesi',
+        description:
+          "SKT'si geçmiş ürünleri, +30 günlük imha sınırındaki partileri ve +30 ile +60 gün kural mekanizmasını inceleyin; serbest bırakma veya imha kararları alın.",
+        icon: ShieldAlert,
+        badge:
+          quarantineItems.length > 0
+            ? `${quarantineItems.length} Parti Karantinada`
+            : 'Risk Kaydı Yok • Sadece Admin',
+        iconTheme:
+          quarantineItems.length > 0
+            ? 'text-rose-700 bg-rose-50 border-rose-300'
+            : 'text-slate-700 bg-slate-50 border-slate-200',
+        hoverBorder: 'hover:border-rose-500',
+        stat: `${quarantineItems.length} Karantina Partisi`,
+        actionLabel: 'Karantinayı Yönet',
+        onClick: () => navigateToScreen('QUARANTINE'),
+      },
+      {
+        id: 'APPROVALS' as ScreenState,
+        title: 'Onay Bekleyen Personel Talepleri',
+        description:
+          'Saha çalışanlarının ilettiği stok giriş, çıkış ve ambar transfer onay isteklerini hiyerarşik olarak denetleyin; güvenle onaylayın veya reddedin.',
         icon: BellRing,
         badge:
           pendingRequestsCount > 0
@@ -1825,48 +2081,26 @@ export default function WmsDashboard() {
             : 'Bekleyen Talep Yok',
         iconTheme:
           pendingRequestsCount > 0
-            ? 'text-rose-700 bg-rose-50 border-rose-300'
-            : 'text-amber-700 bg-amber-50 border-amber-200',
+            ? 'text-amber-800 bg-amber-50 border-amber-300'
+            : 'text-slate-700 bg-slate-50 border-slate-200',
         hoverBorder:
-          pendingRequestsCount > 0 ? 'hover:border-rose-500' : 'hover:border-amber-500',
+          pendingRequestsCount > 0 ? 'hover:border-amber-500' : 'hover:border-slate-400',
+        stat: `${operationRequests.length} Talep (${pendingRequestsCount} Bekleyen)`,
+        actionLabel: 'Talepleri Karara Bağla',
         onClick: () => navigateToScreen('APPROVALS'),
-      },
-      ...baseCards,
-      {
-        id: 'SAYIM_DÜZELTME' as ScreenState,
-        title: 'Sayım & Stok Farkı Düzeltme',
-        description:
-          'Fiziksel raf sayımı ile sistem bakiyesi arasında fark oluştuğunda gerekçe kaydıyla stok miktarını eşitleyin.',
-        icon: ClipboardCheck,
-        badge: 'Yönetici Yetkili',
-        iconTheme: 'text-amber-700 bg-amber-50 border-amber-200',
-        hoverBorder: 'hover:border-amber-500',
-        onClick: () => {
-          setSelectedProduct(null);
-          navigateToScreen('SAYIM_DÜZELTME');
-        },
       },
       {
         id: 'AUDIT_LOG' as ScreenState,
-        title: 'Hareket Geçmişi & Geri Alma',
+        title: 'Hareket Geçmişi & Denetim İzi',
         description:
-          'Tüm hareket kayıtlarını denetleyin; ters kayıt onaylarını ve işlem loglarını yönetin.',
+          'Tüm depo kullanıcılarının gerçekleştirdiği giriş, çıkış ve transfer hareketlerini log bazında izleyin; hatalı kayıtları ters kayıtla güvenle geri alın.',
         icon: History,
-        badge: `${transactions.length} Hareket Kaydı`,
-        iconTheme: 'text-slate-700 bg-slate-100 border-slate-300',
-        hoverBorder: 'hover:border-slate-500',
+        badge: `${visibleTransactions.length} Hareket Kaydı`,
+        iconTheme: 'text-indigo-700 bg-indigo-50 border-indigo-200',
+        hoverBorder: 'hover:border-indigo-500',
+        stat: `${visibleTransactions.length} Toplam İşlem Logu`,
+        actionLabel: 'Denetim İzine Git',
         onClick: () => navigateToScreen('AUDIT_LOG'),
-      },
-      {
-        id: 'ADMIN_PANEL' as ScreenState,
-        title: 'Sistem & Ana Veri Yönetimi',
-        description:
-          'Ürün ana verileri, raf/ambar tanımları, personel kullanıcı hesapları ve sistem iş kurallarını yönetin.',
-        icon: Settings,
-        badge: 'Admin Paneli',
-        iconTheme: 'text-slate-900 bg-slate-100 border-slate-300',
-        hoverBorder: 'hover:border-slate-800',
-        onClick: () => navigateToScreen('ADMIN_PANEL'),
       },
     ];
   })();
@@ -1879,7 +2113,7 @@ export default function WmsDashboard() {
           setCurrentUser(user);
           localStorage.setItem('careup_auth_user', JSON.stringify(user));
           navigateToScreen('HOME', true);
-          refreshWarehouseData();
+          refreshWarehouseData(user);
         }}
       />
     );
@@ -1952,10 +2186,11 @@ export default function WmsDashboard() {
                 </section>
               )}
 
-            {/* Top Priority Operational Alerts & Action Guidance */}
-            {(criticalProducts.length > 0 || expiringBatches.length > 0) && (
-              <section
-                aria-label="Acil Operasyonel Uyarılar"
+            {/* Top Priority Operational Alerts & Action Guidance (Only for floor warehouse roles) */}
+            {currentRole !== 'Admin' &&
+              (criticalProducts.length > 0 || expiringBatches.length > 0) && (
+                <section
+                  aria-label="Acil Operasyonel Uyarılar"
                 className="bg-gradient-to-r from-amber-50/90 via-white to-rose-50/90 border border-amber-300/80 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4"
               >
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-amber-200/70">
@@ -1982,14 +2217,14 @@ export default function WmsDashboard() {
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 sm:gap-4">
                   {/* Critical Stock Products */}
                   <div className="bg-white border border-amber-200 rounded-xl p-3.5 sm:p-4 shadow-2xs space-y-3">
-                    <div className="flex items-center justify-between border-b border-amber-100 pb-2.5">
-                      <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-100 pb-2.5">
+                      <div className="flex items-center gap-2 min-w-0">
                         <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                         <h3 className="text-sm font-bold text-slate-900">
                           Kritik Stok Seviyesinin Altındaki Ürünler
                         </h3>
                       </div>
-                      <span className="text-[11px] sm:text-xs font-semibold text-amber-800 bg-amber-50 px-2 sm:px-2.5 py-0.5 rounded-full border border-amber-200 shrink-0">
+                      <span className="text-[11px] sm:text-xs font-semibold text-amber-800 bg-amber-50 px-2 sm:px-2.5 py-0.5 rounded-full border border-amber-200 whitespace-nowrap shrink-0">
                         İkmal Gerekli ({criticalProducts.length})
                       </span>
                     </div>
@@ -2042,16 +2277,18 @@ export default function WmsDashboard() {
 
                   {/* Expiring Batches (< 30 Days) */}
                   <div className="bg-white border border-rose-200 rounded-xl p-3.5 sm:p-4 shadow-2xs space-y-3">
-                    <div className="flex items-center justify-between border-b border-rose-100 pb-2.5">
-                      <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-100 pb-2.5">
+                      <div className="flex items-center gap-2 min-w-0">
                         <Clock className="w-4 h-4 text-rose-600 shrink-0" />
                         <h3 className="text-sm font-bold text-slate-900">
                           SKT İmha / Karantina Sınırındaki Partiler (Servis Bazlı)
                         </h3>
                       </div>
-                      <span className="text-[11px] sm:text-xs font-semibold text-rose-800 bg-rose-50 px-2 sm:px-2.5 py-0.5 rounded-full border border-rose-200 shrink-0">
-                        İmha / Karantina ({expiringBatches.length})
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <span className="text-[11px] sm:text-xs font-semibold text-rose-800 bg-rose-50 px-2 sm:px-2.5 py-0.5 rounded-full border border-rose-200 whitespace-nowrap shrink-0">
+                          İmha / Karantina ({expiringBatches.length})
+                        </span>
+                      </div>
                     </div>
 
                     <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
@@ -2083,6 +2320,7 @@ export default function WmsDashboard() {
                               type="button"
                               onClick={() => {
                                 setSelectedProduct(item.product);
+                                setPreselectedLot(item.lotNumber);
                                 navigateToScreen('TRANSFER');
                               }}
                               className="w-full sm:w-auto px-3 py-2 sm:py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold shrink-0 cursor-pointer text-center transition-colors"
@@ -2126,27 +2364,42 @@ export default function WmsDashboard() {
                     </span>
                     <span className="text-xs text-slate-500 hidden md:inline">
                       {currentRole === 'Admin'
-                        ? '• Ürün kataloğu, raf konumları, personel ve tüm depo operasyonlarını yönetebilirsiniz.'
+                        ? '• Sistem ana verileri, karantina yönetimi, personel yetkileri ve talep onaylarını merkezi olarak yönetebilirsiniz.'
                         : currentRole === 'Depo Sorumlusu'
                         ? '• Ürün girişi, doğrudan stok hareketleri, personel talep onayları, fiziksel sayım düzeltme ve onaylı işlem geri alma yetkiniz açıktır.'
                         : '• Barkod sorgulama yapabilir; mal kabul, FEFO sevkiyat ve raf transferi için Depo Sorumlusuna onay isteği gönderebilirsiniz.'}
                     </span>
                   </div>
                   <h2 className="text-lg sm:text-2xl font-bold text-slate-900 pt-0.5 sm:pt-1">
-                    Biorasence Depo Operasyon ve Stok Yönetim Merkezi
+                    {currentRole === 'Admin'
+                      ? 'Biorasence Yönetim & Sistem Kontrol Merkezi'
+                      : 'Biorasence Depo Operasyon ve Stok Yönetim Merkezi'}
                   </h2>
                 </div>
 
-                {/* Quick Admin Panel Shortcut Button (Only visible to Admin role) */}
+                {/* Quick Admin Shortcuts (Only visible to Admin role) */}
                 {currentRole === 'Admin' && (
-                  <button
-                    type="button"
-                    onClick={() => navigateToScreen('ADMIN_PANEL')}
-                    className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer shrink-0 bg-slate-900 hover:bg-slate-800 text-white border-slate-900 shadow-xs"
-                  >
-                    <Settings className="w-4 h-4 text-teal-400" />
-                    <span>Sistem &amp; Ana Veri Yönetimi (Admin)</span>
-                  </button>
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => navigateToScreen('QUARANTINE')}
+                      className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer shrink-0 bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300 shadow-2xs"
+                    >
+                      <ShieldAlert className="w-4 h-4 text-rose-600" />
+                      <span>
+                        Karantina Listesi
+                        {quarantineItems.length > 0 ? ` (${quarantineItems.length})` : ''}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigateToScreen('ADMIN_PANEL')}
+                      className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border transition-all cursor-pointer shrink-0 bg-slate-900 hover:bg-slate-800 text-white border-slate-900 shadow-xs"
+                    >
+                      <Settings className="w-4 h-4 text-teal-400" />
+                      <span>Sistem &amp; Ana Veri Yönetimi (Admin)</span>
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -2242,16 +2495,22 @@ export default function WmsDashboard() {
             )}
 
             {/* Core Warehouse Operation Cards Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-5">
+            <div
+              className={`grid gap-4 sm:gap-6 ${
+                currentRole === 'Admin'
+                  ? 'grid-cols-1 md:grid-cols-2'
+                  : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+              }`}
+            >
               {actionCards.map((card) => {
                 const IconComponent = card.icon;
                 return (
                   <div
                     key={card.id}
                     onClick={card.onClick}
-                    className={`group bg-white border border-slate-200 ${card.hoverBorder} rounded-2xl p-4 sm:p-6 flex flex-col justify-between transition-all cursor-pointer shadow-2xs hover:shadow-md active:scale-[0.99]`}
+                    className={`group bg-white border border-slate-200/90 ${card.hoverBorder} rounded-2xl p-5 sm:p-6 flex flex-col justify-between transition-all cursor-pointer shadow-2xs hover:shadow-md active:scale-[0.99]`}
                   >
-                    <div className="space-y-3 sm:space-y-4">
+                    <div className="space-y-3.5 sm:space-y-4">
                       <div className="flex items-center justify-between gap-2">
                         <div className={`p-2.5 sm:p-3 rounded-xl border ${card.iconTheme}`}>
                           <IconComponent className="w-5 sm:w-6 h-5 sm:h-6" />
@@ -2271,9 +2530,20 @@ export default function WmsDashboard() {
                       </div>
                     </div>
 
-                    <div className="mt-4 sm:mt-6 pt-3 sm:pt-4 border-t border-slate-100 flex items-center justify-between text-xs font-bold text-teal-700 group-hover:text-teal-800">
-                      <span>Modülü Aç</span>
-                      <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
+                    <div className="mt-4 sm:mt-6 pt-3.5 sm:pt-4 border-t border-slate-100 flex items-center justify-between">
+                      {card.stat ? (
+                        <span className="text-[11px] sm:text-xs font-semibold text-slate-500 font-mono">
+                          {card.stat}
+                        </span>
+                      ) : (
+                        <span className="text-[11px] sm:text-xs font-medium text-slate-400">
+                          Detaylı işlem
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1 text-xs sm:text-sm font-bold text-teal-700 group-hover:text-teal-800 transition-colors">
+                        <span>{card.actionLabel || 'Modülü Aç'}</span>
+                        <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
+                      </span>
                     </div>
                   </div>
                 );
@@ -2292,8 +2562,9 @@ export default function WmsDashboard() {
           />
         ) : activeScreen === 'AUDIT_LOG' ? (
           <AuditTrail
-            transactions={transactions}
+            transactions={visibleTransactions}
             currentRole={currentRole}
+            currentUser={currentUser}
             onRollbackTransaction={handleRollbackTransaction}
             onBackHome={handleGoHome}
           />
@@ -2304,6 +2575,26 @@ export default function WmsDashboard() {
             shelves={shelves}
             isOnline={isOnline}
             onCreateProduct={handleCreateProductRecord}
+            onBackHome={handleGoHome}
+          />
+        ) : activeScreen === 'QUARANTINE' ? (
+          <QuarantineListPanel
+            currentRole={currentRole}
+            products={products}
+            shelves={shelves}
+            transactions={transactions}
+            systemRules={systemRules}
+            onQuickMoveToQuarantine={handleQuickMoveToQuarantine}
+            onReleaseFromQuarantine={handleReleaseFromQuarantine}
+            onOpenTransferForProduct={(prod) => {
+              setSelectedProduct(prod);
+              navigateToScreen('TRANSFER');
+            }}
+            onOpenCountAdjustForProduct={(prod) => {
+              setSelectedProduct(prod);
+              navigateToScreen('SAYIM_DÜZELTME');
+            }}
+            onOpenAdminRules={() => navigateToScreen('ADMIN_PANEL')}
             onBackHome={handleGoHome}
           />
         ) : activeScreen === 'ADMIN_PANEL' ? (
@@ -2327,6 +2618,7 @@ export default function WmsDashboard() {
             onResetPassword={handleResetPassword}
             onUpdateSystemRules={handleUpdateSystemRules}
             onResetSystemData={handleResetToDefault}
+            onOpenQuarantineList={() => navigateToScreen('QUARANTINE')}
             onBackHome={handleGoHome}
           />
         ) : (
@@ -2336,13 +2628,20 @@ export default function WmsDashboard() {
             shelves={shelves}
             systemRules={systemRules}
             selectedProduct={selectedProduct}
-            onSelectProduct={setSelectedProduct}
+            initialLot={preselectedLot}
+            onSelectProduct={(prod) => {
+              setPreselectedLot(null);
+              setSelectedProduct(prod);
+            }}
             currentRole={currentRole}
             currentUser={currentUser}
             operationRequests={operationRequests}
             onOpenApprovals={() => navigateToScreen('APPROVALS')}
             isOnline={isOnline}
-            onBackHome={handleGoHome}
+            onBackHome={() => {
+              setPreselectedLot(null);
+              handleGoHome();
+            }}
             onSwitchMode={(newMode) => navigateToScreen(newMode)}
             onExecuteTransaction={handleExecuteTransaction}
           />
@@ -2354,123 +2653,185 @@ export default function WmsDashboard() {
         aria-label="Mobil Hızlı Menü"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-1 py-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-lg flex items-center justify-around"
       >
-        <button
-          type="button"
-          onClick={handleGoHome}
-          className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
-            activeScreen === 'HOME'
-              ? 'text-teal-700 font-bold bg-teal-50'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Home className="w-4 h-4" />
-          <span className="text-[10px]">Ana Ekran</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setSelectedProduct(null);
-            navigateToScreen('SORGULAMA');
-          }}
-          className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
-            activeScreen === 'SORGULAMA'
-              ? 'text-teal-700 font-bold bg-teal-50'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Scan className="w-4 h-4" />
-          <span className="text-[10px]">Sorgula</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setSelectedProduct(null);
-            navigateToScreen('STOK_GİRİŞİ');
-          }}
-          className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
-            activeScreen === 'STOK_GİRİŞİ'
-              ? 'text-blue-700 font-bold bg-blue-50'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <ArrowDownLeft className="w-4 h-4" />
-          <span className="text-[10px]">Giriş</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setSelectedProduct(null);
-            navigateToScreen('STOK_ÇIKIŞI');
-          }}
-          className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
-            activeScreen === 'STOK_ÇIKIŞI'
-              ? 'text-emerald-700 font-bold bg-emerald-50'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <ArrowUpRight className="w-4 h-4" />
-          <span className="text-[10px]">Çıkış</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => navigateToScreen('AUDIT_LOG')}
-          className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
-            activeScreen === 'AUDIT_LOG'
-              ? 'text-slate-900 font-bold bg-slate-100'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <History className="w-4 h-4" />
-          <span className="text-[10px]">Geçmiş</span>
-        </button>
-
         {currentRole === 'Admin' ? (
-          <button
-            type="button"
-            onClick={() => navigateToScreen('ADMIN_PANEL')}
-            className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
-              activeScreen === 'ADMIN_PANEL'
-                ? 'text-slate-900 font-bold bg-slate-100'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Settings className="w-4 h-4" />
-            <span className="text-[10px]">Admin</span>
-          </button>
-        ) : currentRole === 'Depo Sorumlusu' ? (
-          <button
-            type="button"
-            onClick={() => navigateToScreen('APPROVALS')}
-            className={`relative flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
-              activeScreen === 'APPROVALS'
-                ? 'text-amber-800 font-bold bg-amber-50'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <BellRing className="w-4 h-4" />
-            <span className="text-[10px]">
-              Onay{pendingRequestsCount > 0 ? ` (${pendingRequestsCount})` : ''}
-            </span>
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={handleGoHome}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
+                activeScreen === 'HOME'
+                  ? 'text-teal-700 font-bold bg-teal-50'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Home className="w-4 h-4" />
+              <span className="text-[10px]">Ana Ekran</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateToScreen('ADMIN_PANEL')}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
+                activeScreen === 'ADMIN_PANEL'
+                  ? 'text-slate-900 font-bold bg-slate-100'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Settings className="w-4 h-4" />
+              <span className="text-[10px]">Yönetim</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateToScreen('QUARANTINE')}
+              className={`relative flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
+                activeScreen === 'QUARANTINE'
+                  ? 'text-rose-700 font-bold bg-rose-50'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ShieldAlert className="w-4 h-4" />
+              <span className="text-[10px]">
+                Karantina{quarantineItems.length > 0 ? ` (${quarantineItems.length})` : ''}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateToScreen('APPROVALS')}
+              className={`relative flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
+                activeScreen === 'APPROVALS'
+                  ? 'text-amber-800 font-bold bg-amber-50'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <BellRing className="w-4 h-4" />
+              <span className="text-[10px]">
+                Onaylar{pendingRequestsCount > 0 ? ` (${pendingRequestsCount})` : ''}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateToScreen('AUDIT_LOG')}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
+                activeScreen === 'AUDIT_LOG'
+                  ? 'text-indigo-700 font-bold bg-indigo-50'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <History className="w-4 h-4" />
+              <span className="text-[10px]">Denetim</span>
+            </button>
+          </>
         ) : (
-          <button
-            type="button"
-            onClick={() => navigateToScreen('APPROVALS')}
-            className={`relative flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
-              activeScreen === 'APPROVALS'
-                ? 'text-amber-800 font-bold bg-amber-50'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <BellRing className="w-4 h-4" />
-            <span className="text-[10px]">
-              Talep{myPendingRequestsCount > 0 ? ` (${myPendingRequestsCount})` : ''}
-            </span>
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={handleGoHome}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
+                activeScreen === 'HOME'
+                  ? 'text-teal-700 font-bold bg-teal-50'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Home className="w-4 h-4" />
+              <span className="text-[10px]">Ana Ekran</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedProduct(null);
+                navigateToScreen('SORGULAMA');
+              }}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
+                activeScreen === 'SORGULAMA'
+                  ? 'text-teal-700 font-bold bg-teal-50'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Scan className="w-4 h-4" />
+              <span className="text-[10px]">Sorgula</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedProduct(null);
+                navigateToScreen('STOK_GİRİŞİ');
+              }}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
+                activeScreen === 'STOK_GİRİŞİ'
+                  ? 'text-blue-700 font-bold bg-blue-50'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ArrowDownLeft className="w-4 h-4" />
+              <span className="text-[10px]">Giriş</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedProduct(null);
+                navigateToScreen('STOK_ÇIKIŞI');
+              }}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
+                activeScreen === 'STOK_ÇIKIŞI'
+                  ? 'text-emerald-700 font-bold bg-emerald-50'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ArrowUpRight className="w-4 h-4" />
+              <span className="text-[10px]">Çıkış</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateToScreen('AUDIT_LOG')}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
+                activeScreen === 'AUDIT_LOG'
+                  ? 'text-slate-900 font-bold bg-slate-100'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <History className="w-4 h-4" />
+              <span className="text-[10px]">Geçmiş</span>
+            </button>
+
+            {currentRole === 'Depo Sorumlusu' ? (
+              <button
+                type="button"
+                onClick={() => navigateToScreen('APPROVALS')}
+                className={`relative flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
+                  activeScreen === 'APPROVALS'
+                    ? 'text-amber-800 font-bold bg-amber-50'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <BellRing className="w-4 h-4" />
+                <span className="text-[10px]">
+                  Onay{pendingRequestsCount > 0 ? ` (${pendingRequestsCount})` : ''}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => navigateToScreen('APPROVALS')}
+                className={`relative flex flex-col items-center justify-center gap-0.5 py-1 px-2 rounded-xl transition-all min-w-[56px] ${
+                  activeScreen === 'APPROVALS'
+                    ? 'text-amber-800 font-bold bg-amber-50'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <BellRing className="w-4 h-4" />
+                <span className="text-[10px]">
+                  Talep{myPendingRequestsCount > 0 ? ` (${myPendingRequestsCount})` : ''}
+                </span>
+              </button>
+            )}
+          </>
         )}
       </nav>
 

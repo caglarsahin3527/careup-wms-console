@@ -418,10 +418,22 @@ export const OperationsConsole: React.FC<OperationsConsoleProps> = ({
                 onChange={(e) => setTargetShelf(e.target.value)}
                 className="w-full text-xs font-mono border border-slate-300 rounded px-3 py-1.5 bg-white text-slate-900 focus:ring-1 focus:ring-emerald-600"
               >
-                <option value="RAF-A1-02-01">RAF-A1-02-01 (Katı Dozaj Alanı)</option>
-                <option value="RAF-B2-01-03">RAF-B2-01-03 (İklimlendirmeli Bölge)</option>
-                <option value="RAF-C1-04-01">RAF-C1-04-01 (Pastil &amp; Kuru Raf)</option>
-                <option value="KARANTINA-01">KARANTINA-01 (Numune &amp; Şüpheli Parti)</option>
+                {activeTab === 'TRANSFER' &&
+                (activeBatch?.isQuarantine ||
+                  activeBatch?.shelfLocation.toUpperCase().includes('KARANTINA')) ? (
+                  <>
+                    <option value="KARANTINA-01">KARANTINA-01 (Karantina 1. Bölüm)</option>
+                    <option value="KARANTINA-02">KARANTINA-02 (Karantina 2. Bölüm)</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="RAF-A1-02-01">RAF-A1-02-01 (Katı Dozaj Alanı)</option>
+                    <option value="RAF-B2-01-03">RAF-B2-01-03 (İklimlendirmeli Bölge)</option>
+                    <option value="RAF-C1-04-01">RAF-C1-04-01 (Pastil &amp; Kuru Raf)</option>
+                    <option value="KARANTINA-01">KARANTINA-01 (Numune &amp; Şüpheli Parti)</option>
+                    <option value="KARANTINA-02">KARANTINA-02 (Hasarlı &amp; İade İzolasyon)</option>
+                  </>
+                )}
               </select>
             ) : (
               <input

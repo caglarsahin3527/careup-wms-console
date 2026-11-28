@@ -49,6 +49,7 @@ interface OperationStepViewProps {
   shelves: ShelfLocation[];
   systemRules: SystemRules;
   selectedProduct: Product | null;
+  initialLot?: string | null;
   onSelectProduct: (product: Product | null) => void;
   currentRole: UserRole;
   currentUser?: WarehouseUser | null;
@@ -116,6 +117,7 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
   shelves,
   systemRules,
   selectedProduct,
+  initialLot,
   onSelectProduct,
   currentRole,
   currentUser,
@@ -127,17 +129,10 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
   onExecuteTransaction,
 }) => {
   const activeShelves = shelves.filter((s) => s.isActive);
-  const availableShelves = selectedProduct
-    ? mode === 'TRANSFER'
-      ? activeShelves.filter(
-          (s) => s.zone === selectedProduct.zone || s.zone === 'KARANTINA'
-        )
-      : activeShelves.filter((s) => s.zone === selectedProduct.zone)
-    : activeShelves;
   const [selectedLot, setSelectedLot] = useState<string>('');
   const [amount, setAmount] = useState<number>(1);
   const [targetShelf, setTargetShelf] = useState<string>(
-    availableShelves[0]?.code || ''
+    activeShelves[0]?.code || ''
   );
   const [entryLotNumber, setEntryLotNumber] = useState<string>('');
   const [entryExpiryDate, setEntryExpiryDate] = useState<string>('');
@@ -153,18 +148,6 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
   const [isImageModalOpen, setIsImageModalOpen] = useState(false);
 
   const meta = MODE_META[mode];
-
-  // Auto-sync targetShelf when product, mode or shelves change
-  useEffect(() => {
-    if (
-      availableShelves.length > 0 &&
-      !availableShelves.some((s) => s.code === targetShelf)
-    ) {
-      setTargetShelf(availableShelves[0].code);
-    } else if (availableShelves.length === 0 && targetShelf) {
-      setTargetShelf('');
-    }
-  }, [selectedProduct?.id, selectedProduct?.zone, mode, shelves]);
 
   const today = new Date('2026-11-22');
   const getDaysUntilExpiry = (expiryDate: string) =>
@@ -218,20 +201,69 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
           .sort((a, b) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime());
         setSelectedLot(eligible[0]?.lotNumber || '');
       } else {
-        const sorted = [...selectedProduct.batches].sort(
-          (a, b) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime()
-        );
-        setSelectedLot(sorted[0].lotNumber);
+        if (initialLot && selectedProduct.batches.some((b) => b.lotNumber === initialLot)) {
+          setSelectedLot(initialLot);
+        } else {
+          const sorted = [...selectedProduct.batches].sort(
+            (a, b) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime()
+          );
+          setSelectedLot(sorted[0].lotNumber);
+        }
       }
     } else {
       setSelectedLot('');
     }
-  }, [selectedProduct?.id, mode, productExpiryThreshold]);
+  }, [selectedProduct?.id, initialLot, mode, productExpiryThreshold]);
 
   const activeBatch =
     (mode === 'STOK_ÇIKIŞI' ? eligibleFefoBatches : selectedProduct?.batches)?.find(
       (b) => b.lotNumber === selectedLot
     ) || (mode === 'STOK_ÇIKIŞI' ? eligibleFefoBatches[0] : selectedProduct?.batches[0]);
+
+  const isActiveBatchQuarantined = Boolean(
+    activeBatch &&
+      (activeBatch.isQuarantine || activeBatch.shelfLocation.toUpperCase().includes('KARANTINA'))
+  );
+
+  // Karantinadaki partiler yalnızca diğer Karantina raflarına taşınabilir (diğer depo/raf seçenekleri sunulmaz)
+  const availableShelves = (() => {
+    if (!selectedProduct) return activeShelves;
+    if (mode === 'TRANSFER') {
+      if (isActiveBatchQuarantined) {
+        const quarantineShelves = activeShelves.filter(
+          (s) => s.zone === 'KARANTINA' || s.code.toUpperCase().includes('KARANTINA')
+        );
+        const otherQuarantineShelves = quarantineShelves.filter(
+          (s) => s.code !== activeBatch?.shelfLocation
+        );
+        return otherQuarantineShelves.length > 0 ? otherQuarantineShelves : quarantineShelves;
+      }
+      return activeShelves.filter(
+        (s) => s.zone === selectedProduct.zone || s.zone === 'KARANTINA'
+      );
+    }
+    return activeShelves.filter((s) => s.zone === selectedProduct.zone);
+  })();
+
+  // Auto-sync targetShelf when product, mode, activeBatch quarantine state or shelves change
+  useEffect(() => {
+    if (
+      availableShelves.length > 0 &&
+      !availableShelves.some((s) => s.code === targetShelf)
+    ) {
+      setTargetShelf(availableShelves[0].code);
+    } else if (availableShelves.length === 0 && targetShelf) {
+      setTargetShelf('');
+    }
+  }, [
+    selectedProduct?.id,
+    selectedProduct?.zone,
+    mode,
+    shelves,
+    activeBatch?.lotNumber,
+    activeBatch?.shelfLocation,
+    isActiveBatchQuarantined,
+  ]);
 
   const expDate = new Date(activeBatch?.expiryDate || '2027-01-01');
   const diffDays = activeBatch
@@ -440,6 +472,15 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
         });
         return;
       }
+    }
+
+    if (mode === 'TRANSFER' && isActiveBatchQuarantined && !targetShelf.toUpperCase().includes('KARANTINA')) {
+      setValidationError({
+        title: 'Karantina Transfer Kısıtı',
+        message:
+          'Karantinada bulunan partiler yalnızca diğer Karantina raflarına taşınabilir. Diğer depo veya aktif raflara aktarım yapılamaz.',
+      });
+      return;
     }
 
     if (mode === 'SAYIM_DÜZELTME' && systemRules.requireCountNote && !note.trim()) {
@@ -757,7 +798,8 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
                         const isFefo = fefoBatch?.lotNumber === b.lotNumber;
                         const batchDays = getDaysUntilExpiry(b.expiryDate);
                         const isExpiring = batchDays <= productExpiryThreshold;
-                        const isQuarantined = b.isQuarantine || b.shelfLocation.includes('KARANTINA');
+                        const isQuarantined =
+                          b.isQuarantine || b.shelfLocation.toUpperCase().includes('KARANTINA');
 
                         return (
                           <div
@@ -1167,25 +1209,34 @@ export const OperationStepView: React.FC<OperationStepViewProps> = ({
                             : 'İşlem Noktası'}
                         </label>
                         {mode === 'STOK_GİRİŞİ' || mode === 'TRANSFER' ? (
-                          <select
-                            value={targetShelf}
-                            onChange={(e) => setTargetShelf(e.target.value)}
-                            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-base sm:text-sm text-slate-900 font-mono focus:outline-none focus:border-teal-600 focus:bg-white"
-                          >
-                            {availableShelves.length === 0 ? (
-                              <option value="">
-                                {selectedProduct
-                                  ? `${selectedProduct.zone} bölgesinde tanımlı raf yok`
-                                  : 'Önce Admin Panelinden Raf Ekleyin'}
-                              </option>
-                            ) : (
-                              availableShelves.map((s) => (
-                                <option key={s.id} value={s.code}>
-                                  {s.code} ({s.label})
+                          <>
+                            <select
+                              value={targetShelf}
+                              onChange={(e) => setTargetShelf(e.target.value)}
+                              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-base sm:text-sm text-slate-900 font-mono focus:outline-none focus:border-teal-600 focus:bg-white"
+                            >
+                              {availableShelves.length === 0 ? (
+                                <option value="">
+                                  {mode === 'TRANSFER' && isActiveBatchQuarantined
+                                    ? 'Tanımlı başka karantina rafı yok'
+                                    : selectedProduct
+                                    ? `${selectedProduct.zone} bölgesinde tanımlı raf yok`
+                                    : 'Önce Admin Panelinden Raf Ekleyin'}
                                 </option>
-                              ))
+                              ) : (
+                                availableShelves.map((s) => (
+                                  <option key={s.id} value={s.code}>
+                                    {s.code} ({s.label})
+                                  </option>
+                                ))
+                              )}
+                            </select>
+                            {mode === 'TRANSFER' && isActiveBatchQuarantined && (
+                              <span className="text-[11px] text-rose-700 font-medium mt-1.5 block">
+                                Karantinadaki ürünler yalnızca Karantina rafları arasında taşınabilir; diğer depo ve raflara aktarım kapalıdır.
+                              </span>
                             )}
-                          </select>
+                          </>
                         ) : (
                           <input
                             type="text"

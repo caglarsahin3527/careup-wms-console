@@ -13,11 +13,17 @@ import {
   X,
   User,
 } from 'lucide-react';
-import { Transaction, UserRole } from '../data/mockData';
+import {
+  Transaction,
+  UserRole,
+  WarehouseUser,
+  canUserViewTransaction,
+} from '../data/mockData';
 
 interface AuditTrailProps {
   transactions: Transaction[];
   currentRole: UserRole;
+  currentUser?: WarehouseUser | null;
   onRollbackTransaction: (transactionId: string, customNote?: string) => void;
   onBackHome?: () => void;
 }
@@ -25,9 +31,20 @@ interface AuditTrailProps {
 export const AuditTrail: React.FC<AuditTrailProps> = ({
   transactions,
   currentRole,
+  currentUser,
   onRollbackTransaction,
   onBackHome,
 }) => {
+  const scopedTransactions = currentUser
+    ? transactions.filter((trx) => canUserViewTransaction(trx, currentUser))
+    : transactions;
+
+  const scopeDescription =
+    currentRole === 'Admin'
+      ? 'Sistemdeki tüm personelin ve kendinizin mal kabul, sevkiyat, transfer ve denetim kayıtları.'
+      : currentRole === 'Depo Sorumlusu'
+      ? 'Kendi işlemleriniz ve depo çalışanlarının gerçekleştirdiği stok hareket kayıtları.'
+      : 'Yalnızca kendinize ait stok giriş, çıkış ve transfer hareket kayıtları görüntülenir.';
   // State for unauthorized attempt (Depo Çalışanı)
   const [unauthorizedAttemptTrx, setUnauthorizedAttemptTrx] = useState<Transaction | null>(null);
 
@@ -55,9 +72,14 @@ export const AuditTrail: React.FC<AuditTrailProps> = ({
       setUnauthorizedAttemptTrx(trx);
     } else {
       // Depo Sorumlusu or Admin: Open confirmation dialog
+      const isRejection = trx.id.startsWith('REJ-') || trx.note.startsWith('[TALEP_REDDİ]');
       setConfirmingTrx(trx);
       setConfirmConfirmed(false);
-      setRollbackNote(`${trx.id} nolu işlem hata/iptal nedeniyle ters kayıt ile geri alındı.`);
+      setRollbackNote(
+        isRejection
+          ? `${trx.id} nolu talep reddi kararı ters kayıt ile geri alındı.`
+          : `${trx.id} nolu işlem hata/iptal nedeniyle ters kayıt ile geri alındı.`
+      );
     }
   };
 
@@ -174,7 +196,7 @@ export const AuditTrail: React.FC<AuditTrailProps> = ({
                 Stok Hareket Geçmişi
               </h2>
               <p className="text-xs text-slate-500 mt-0.5 line-clamp-1 sm:line-clamp-none">
-                Tüm mal kabul, sevkiyat ve transfer denetim kayıtları.
+                {scopeDescription}
               </p>
             </div>
           </div>
@@ -218,7 +240,7 @@ export const AuditTrail: React.FC<AuditTrailProps> = ({
           <div className="flex items-center gap-2">
             <History className="w-5 h-5 text-teal-700 shrink-0" />
             <h3 className="text-sm sm:text-base font-bold text-slate-900">
-              Kayıtlı Stok Hareketleri ({transactions.length})
+              Kayıtlı Stok Hareketleri ({scopedTransactions.length})
             </h3>
           </div>
           <span className="text-xs text-slate-500">
@@ -227,16 +249,22 @@ export const AuditTrail: React.FC<AuditTrailProps> = ({
         </div>
 
         <div className="space-y-3">
-          {transactions.length === 0 ? (
+          {scopedTransactions.length === 0 ? (
             <div className="py-12 text-center text-sm text-slate-500">
-              Henüz kaydedilmiş bir stok hareketi bulunmuyor.
+              {currentRole === 'Depo Çalışanı'
+                ? 'Size ait kaydedilmiş bir stok hareketi bulunmuyor.'
+                : currentRole === 'Depo Sorumlusu'
+                ? 'Size veya depo çalışanlarına ait kaydedilmiş bir stok hareketi bulunmuyor.'
+                : 'Henüz kaydedilmiş bir stok hareketi bulunmuyor.'}
             </div>
           ) : (
-            transactions.map((trx) => {
+            scopedTransactions.map((trx) => {
               const isReversal = trx.type === 'TERS_KAYIT';
-              const isEntry = trx.type === 'STOK_GİRİŞİ';
-              const isExit = trx.type === 'STOK_ÇIKIŞI';
-              const isTransfer = trx.type === 'TRANSFER';
+              const isRejection =
+                trx.id.startsWith('REJ-') || trx.note.startsWith('[TALEP_REDDİ]');
+              const isEntry = !isRejection && trx.type === 'STOK_GİRİŞİ';
+              const isExit = !isRejection && trx.type === 'STOK_ÇIKIŞI';
+              const isTransfer = !isRejection && trx.type === 'TRANSFER';
 
               return (
                 <div
@@ -244,6 +272,8 @@ export const AuditTrail: React.FC<AuditTrailProps> = ({
                   className={`p-3.5 sm:p-4 rounded-xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 ${
                     trx.isReversed
                       ? 'bg-slate-50/70 border-slate-200 opacity-60'
+                      : isRejection
+                      ? 'bg-rose-50/40 border-rose-200'
                       : isReversal
                       ? 'bg-amber-50/40 border-amber-200'
                       : 'bg-white border-slate-200 hover:border-slate-300'
@@ -257,7 +287,9 @@ export const AuditTrail: React.FC<AuditTrailProps> = ({
                       <span className="text-[11px] sm:text-xs text-slate-500 font-mono">{trx.timestamp}</span>
                       <span
                         className={`text-[11px] sm:text-xs font-semibold px-2 sm:px-2.5 py-0.5 rounded-full border ${
-                          isEntry
+                          isRejection
+                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                            : isEntry
                             ? 'bg-blue-50 text-blue-700 border-blue-200'
                             : isExit
                             ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
@@ -266,7 +298,9 @@ export const AuditTrail: React.FC<AuditTrailProps> = ({
                             : 'bg-amber-50 text-amber-800 border-amber-200'
                         }`}
                       >
-                        {trx.type.replace('_', ' ')}
+                        {isRejection
+                          ? `TALEP REDDİ (${trx.type.replace('_', ' ')})`
+                          : trx.type.replace('_', ' ')}
                       </span>
                       {trx.isReversed && (
                         <span className="text-[11px] sm:text-xs bg-slate-200 text-slate-700 px-2 py-0.5 rounded font-semibold">
@@ -293,8 +327,26 @@ export const AuditTrail: React.FC<AuditTrailProps> = ({
                       </span>
                       <span>•</span>
                       <span>
-                        Yapan: <strong className="text-teal-800">{trx.userRole}</strong>
+                        Yapan:{' '}
+                        <strong className="text-teal-800">
+                          {trx.performedByName
+                            ? `${trx.performedByName} (${trx.userRole})`
+                            : trx.userRole}
+                        </strong>
                       </span>
+                      {trx.requestedByName &&
+                        trx.requestedById !== trx.performedById && (
+                          <>
+                            <span>•</span>
+                            <span>
+                              Talep Eden:{' '}
+                              <strong className="text-slate-800">
+                                {trx.requestedByName}
+                                {trx.requestedByCode ? ` (${trx.requestedByCode})` : ''}
+                              </strong>
+                            </span>
+                          </>
+                        )}
                     </div>
 
                     {trx.note && (
@@ -373,8 +425,19 @@ export const AuditTrail: React.FC<AuditTrailProps> = ({
             {/* Transaction Details & Impact Box */}
             <div className="p-3.5 sm:p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
               <p className="text-xs text-slate-600 leading-relaxed">
-                Bu işlem onaylandığında seçilen stok hareketi tersine çevrilecek, ilgili partinin stok bakiyesi güncellenecek ve hareket geçmişine{' '}
-                <strong className="text-amber-800 font-mono">TERS_KAYIT</strong> eklenecektir.
+                {confirmingTrx.id.startsWith('REJ-') ||
+                confirmingTrx.note.startsWith('[TALEP_REDDİ]') ? (
+                  <>
+                    Bu işlem onaylandığında reddedilen talep kararı geri alınacak, stok bakiyesi değişmeden ilgili personel talebi tekrar{' '}
+                    <strong className="text-amber-800">Onay Talepleri (Beklemede)</strong> ekranına dönecek ve hareket geçmişine{' '}
+                    <strong className="text-amber-800 font-mono">TERS_KAYIT</strong> eklenecektir.
+                  </>
+                ) : (
+                  <>
+                    Bu işlem onaylandığında seçilen stok hareketi tersine çevrilecek, ilgili partinin stok bakiyesi güncellenecek ve hareket geçmişine{' '}
+                    <strong className="text-amber-800 font-mono">TERS_KAYIT</strong> eklenecektir.
+                  </>
+                )}
               </p>
 
               <div className="bg-white rounded-xl p-3 sm:p-3.5 border border-slate-200 space-y-2 text-xs">
