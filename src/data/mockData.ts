@@ -69,15 +69,16 @@ export function cartonsToUnits(cartons: number, unitsPerCarton: number): number 
 
 /**
  * Ürünün kutu içi servis/tablet sayısına göre SKT imha/karantina gün eşiğini hesaplar.
- * Örn: 30 tablet -> 30 * 2 = 60 gün kala imhaya/karantinaya yönlendirilir.
- * Global alt sınır (minGlobalExpiryDays) değerinin altına düşmez.
+ * Formül: Kutu İçi Servis (Tablet/Ölçek) Sayısı + 30 Gün Güvenlik/Lojistik Marjı.
+ * Örn: 30 tablet -> 30 + 30 = 60 gün kala imhaya/karantinaya yönlendirilir.
+ * Örn: 60 tablet -> 60 + 30 = 90 gün kala imhaya/karantinaya yönlendirilir.
  */
 export function getProductDisposalDays(
   product: Pick<Product, 'servingsPerUnit'>,
-  minGlobalExpiryDays: number = 30
+  bufferDays: number = 30
 ): number {
   const servings = Math.max(1, product.servingsPerUnit || 30);
-  return Math.max(minGlobalExpiryDays, servings * 2);
+  return servings + Math.max(1, bufferDays);
 }
 
 export type UserRole = 'Depo Çalışanı' | 'Depo Sorumlusu' | 'Admin';

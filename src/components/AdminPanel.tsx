@@ -730,7 +730,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     className="w-full px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-300 text-xs font-mono text-slate-900"
                   />
                   <span className="block text-[10px] text-teal-700 font-medium mt-1">
-                    = {Math.max(0, newMinStock) * Math.max(1, newUnitsPerCarton)} {newUnit} • İmha: {Math.max(30, Math.max(1, newServingsPerUnit) * 2)} gün
+                    = {Math.max(0, newMinStock) * Math.max(1, newUnitsPerCarton)} {newUnit} • İmha: {Math.max(1, newServingsPerUnit) + 30} gün
                   </span>
                 </div>
               </div>
